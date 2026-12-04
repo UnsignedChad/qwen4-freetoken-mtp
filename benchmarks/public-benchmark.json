@@ -1,0 +1,98 @@
+{
+  "schema_version": 2,
+  "model": "Qwen4-35B-A3B",
+  "gpu": "RTX 3090",
+  "vram_gib": 24,
+  "target_quantization": "Unsloth UD-IQ4_XS",
+  "runtimes": {
+    "llama.cpp": "b12973",
+    "FreeToken": "0.2.3, patched from bd210ed11"
+  },
+  "methods": [
+    {
+      "name": "llama.cpp baseline",
+      "implementation": "llama.cpp",
+      "mtp": false,
+      "configured_context_tokens": 57344,
+      "short": {
+        "prompt_tokens": 60,
+        "output_tokens": 160,
+        "decode_tokens_per_second": [
+          106.42214115993441,
+          110.03422133487426,
+          109.58526457260024
+        ]
+      },
+      "long": {
+        "prompt_tokens": 5464,
+        "output_tokens": 160,
+        "end_to_end_seconds": [
+          3.9
+        ]
+      }
+    },
+    {
+      "name": "llama.cpp + MTP",
+      "implementation": "llama.cpp",
+      "mtp": true,
+      "configured_context_tokens": 57344,
+      "short": {
+        "prompt_tokens": 60,
+        "output_tokens": 160,
+        "decode_tokens_per_second": [
+          147.14292853295723,
+          147.60490159673225,
+          148.61271433178024
+        ]
+      },
+      "long": {
+        "prompt_tokens": 5464,
+        "output_tokens": 160,
+        "end_to_end_seconds": [
+          3.8
+        ]
+      }
+    },
+    {
+      "name": "FreeToken + MTP",
+      "implementation": "FreeToken",
+      "mtp": true,
+      "configured_context_tokens": 8192,
+      "short": {
+        "prompt_tokens": 60,
+        "output_tokens": 160,
+        "decode_tokens_per_second": [
+          152.29417936047795,
+          175.33223636991778,
+          173.72802790761347
+        ]
+      },
+      "long": {
+        "prompt_tokens": 5464,
+        "output_tokens": 160,
+        "end_to_end_seconds": [
+          39.77
+        ]
+      }
+    }
+  ],
+  "hardware": {
+    "cpu": "Intel Core i7-4790K",
+    "physical_cores": 4,
+    "logical_threads": 8,
+    "installed_ram_gib": 32,
+    "os_visible_ram_gib": 31.3,
+    "ram_type": "DDR3",
+    "ram_configured_mt_s": 1867,
+    "gpu_link": "PCIe 3.0 x16",
+    "ngram_table_gib": 10.73,
+    "ngram_storage": "SATA SSD",
+    "ngram_drive": "WD Blue SA510 2 TB",
+    "other_shards_drive": "WD Red Plus 8 TB SATA HDD"
+  },
+  "measurement_conditions": {
+    "short_note": "FreeToken short runs may include concurrent validation traffic.",
+    "long_note": "A separate validation request overlapped the 39.77 s FreeToken run.",
+    "isolated_wall_time_comparison": false
+  }
+}

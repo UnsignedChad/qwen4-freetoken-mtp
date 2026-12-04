@@ -1,0 +1,155 @@
+{
+  "baseline": [
+    {
+      "kind": "short",
+      "prompt": 60,
+      "output": 160,
+      "prefill": 301.77340027994296,
+      "decode": 106.42214115993441,
+      "elapsed": 1.7,
+      "end_to_end_tps": 94.04,
+      "draft_n": null,
+      "draft_accepted": null,
+      "content_sha256": "603f8585b23db6515d55fc301b28f2e7a711342283ca61234d41e936474b23b3"
+    },
+    {
+      "kind": "short",
+      "prompt": 60,
+      "output": 160,
+      "prefill": 52.17436673362377,
+      "decode": 110.03422133487426,
+      "elapsed": 1.6,
+      "end_to_end_tps": 100.16,
+      "draft_n": null,
+      "draft_accepted": null,
+      "content_sha256": "603f8585b23db6515d55fc301b28f2e7a711342283ca61234d41e936474b23b3"
+    },
+    {
+      "kind": "short",
+      "prompt": 60,
+      "output": 160,
+      "prefill": 54.22919971258524,
+      "decode": 109.58526457260024,
+      "elapsed": 1.53,
+      "end_to_end_tps": 104.74,
+      "draft_n": null,
+      "draft_accepted": null,
+      "content_sha256": "603f8585b23db6515d55fc301b28f2e7a711342283ca61234d41e936474b23b3"
+    },
+    {
+      "kind": "long",
+      "prompt": 5464,
+      "output": 160,
+      "prefill": 2371.2268521539404,
+      "decode": 99.7608875832831,
+      "elapsed": 3.9,
+      "end_to_end_tps": 41.04,
+      "draft_n": null,
+      "draft_accepted": null,
+      "content_sha256": "a94b95866d6383a4630b22f9cb6470162684b82c34bf6d6734678e718c64a793",
+      "fact_check": true
+    }
+  ],
+  "mtp-native": [
+    {
+      "kind": "short",
+      "prompt": 60,
+      "output": 160,
+      "prefill": 356.5143515990048,
+      "decode": 147.14292853295723,
+      "elapsed": 1.26,
+      "end_to_end_tps": 127.43,
+      "draft_n": 168,
+      "draft_accepted": 102,
+      "content_sha256": "2002cd62aa139236a74147e7da1f331e2edd632e94cec16d5d1bbae11cb5c983"
+    },
+    {
+      "kind": "short",
+      "prompt": 60,
+      "output": 160,
+      "prefill": 51.9757273353344,
+      "decode": 147.60490159673225,
+      "elapsed": 1.19,
+      "end_to_end_tps": 134.27,
+      "draft_n": 168,
+      "draft_accepted": 102,
+      "content_sha256": "2002cd62aa139236a74147e7da1f331e2edd632e94cec16d5d1bbae11cb5c983"
+    },
+    {
+      "kind": "short",
+      "prompt": 60,
+      "output": 160,
+      "prefill": 51.25576627370579,
+      "decode": 148.61271433178024,
+      "elapsed": 1.15,
+      "end_to_end_tps": 139.05,
+      "draft_n": 168,
+      "draft_accepted": 102,
+      "content_sha256": "2002cd62aa139236a74147e7da1f331e2edd632e94cec16d5d1bbae11cb5c983"
+    },
+    {
+      "kind": "long",
+      "prompt": 5464,
+      "output": 160,
+      "prefill": 2179.32515683265,
+      "decode": 123.36138835096082,
+      "elapsed": 3.8,
+      "end_to_end_tps": 42.15,
+      "draft_n": 175,
+      "draft_accepted": 100,
+      "content_sha256": "a94b95866d6383a4630b22f9cb6470162684b82c34bf6d6734678e718c64a793",
+      "fact_check": true
+    }
+  ],
+  "freetoken-mtp": [
+    {
+      "kind": "short",
+      "prompt": 60,
+      "output": 160,
+      "prefill": 35.60820552417488,
+      "decode": 152.29417936047795,
+      "elapsed": 8.72,
+      "end_to_end_tps": 18.35,
+      "draft_n": 168,
+      "draft_accepted": 103,
+      "content_sha256": "603f8585b23db6515d55fc301b28f2e7a711342283ca61234d41e936474b23b3"
+    },
+    {
+      "kind": "short",
+      "prompt": 60,
+      "output": 160,
+      "prefill": 35.981148666663984,
+      "decode": 175.33223636991778,
+      "elapsed": 2.58,
+      "end_to_end_tps": 61.95,
+      "draft_n": 168,
+      "draft_accepted": 103,
+      "content_sha256": "603f8585b23db6515d55fc301b28f2e7a711342283ca61234d41e936474b23b3"
+    },
+    {
+      "kind": "short",
+      "prompt": 60,
+      "output": 160,
+      "prefill": 35.74439643778403,
+      "decode": 173.72802790761347,
+      "elapsed": 2.6,
+      "end_to_end_tps": 61.52,
+      "draft_n": 168,
+      "draft_accepted": 103,
+      "content_sha256": "603f8585b23db6515d55fc301b28f2e7a711342283ca61234d41e936474b23b3"
+    },
+    {
+      "kind": "long",
+      "prompt": 5464,
+      "output": 160,
+      "prefill": 140.99412861634522,
+      "decode": 159.6086340139388,
+      "elapsed": 39.77,
+      "end_to_end_tps": 4.02,
+      "draft_n": 171,
+      "draft_accepted": 103,
+      "content_sha256": "a94b95866d6383a4630b22f9cb6470162684b82c34bf6d6734678e718c64a793",
+      "fact_check": true
+    }
+  ]
+}

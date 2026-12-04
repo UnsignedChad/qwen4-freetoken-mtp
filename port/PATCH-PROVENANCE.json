@@ -1,0 +1,129 @@
+{
+  "upstream_freetoken_revision": "bd210ed115744c02e7d4f96d61b1e4b8b34278c1",
+  "upstream_qwen_revision": "c06f0c19d9411aba77f8d5948f69ae825c7161cb",
+  "runtime_patch_sha256": "d47e2eb35858d65d82f6c3eedb9b2bc7f710e9d5ccbdc0ad39483d9e482cc73b",
+  "publication_patch_sha256": "3f3fea4e473a619bda50eadb7a0859cc5c1f2b4f8048224c7d571ba98c281f34",
+  "public_patch_changes": "One source comment in each of the 11 inherited Python files and one Markdown attribution in docs/cli.md. All original 19 paths are present. No executable statements changed.",
+  "licenses": {
+    "FreeToken-LICENSE.txt": "1d28009bf66a66c90fa9c5561d9a73b7460ab611eeb3e90169d22a3b5a2a2326",
+    "Qwen4-LICENSE.txt": "bbedc3fda3305820b977265f01b8619d87570a6739de3a5582c3464840f1e57a"
+  },
+  "publisher_encoding_qwen4_py_raw_sha256": "65b904c1196040fce39387469b9c94a80d005a031eef441fdcdc282f2ee50ad7",
+  "vendor_git_line_endings": "Git stores LF. The Qwen publisher supplied CRLF. The encoding implementation and vendor LICENSE are identical after line-ending normalization. The separate Qwen4-LICENSE.txt preserves publisher bytes.",
+  "files": [
+    {
+      "path": "docs/cli.md",
+      "kind": "modified upstream FreeToken file",
+      "runtime_blob_sha256": "a2035e06e87f66b8f5dfda199fc8bc502e19ff03b54f2d90a8e799ccd472e263",
+      "publication_blob_sha256": "8636d715bfd299296703a029f361b989d9b22a07589753a5b0e81b306043170d"
+    },
+    {
+      "path": "python/freetoken/models/gguf/tokenizer.py",
+      "kind": "modified upstream FreeToken file",
+      "runtime_blob_sha256": "5888a0e7338df7d3a44adc802483a1cbd3a3ea8165bf0d64ada62b1bc14ca0d8",
+      "publication_blob_sha256": "57b9ee1c49b1ba5a669ab7702bf198a85d97b005015a9fb3ba0941aa0ff8044c"
+    },
+    {
+      "path": "python/freetoken/models/qwen4_exp/gguf.py",
+      "kind": "modified upstream FreeToken file",
+      "runtime_blob_sha256": "aa971687940a39ddf3a0444f22d265c317b691d67054b0fecf526d0bea4548b4",
+      "publication_blob_sha256": "1ad10de0ee0368aba273b7ffc28c8b27534b1a07a6cc13841479d7ce77805881"
+    },
+    {
+      "path": "python/freetoken/models/qwen4_exp/mtp.py",
+      "kind": "modified upstream FreeToken file",
+      "runtime_blob_sha256": "cc8aa32ca725529c3cb14d7f9df9f8128ae779c75513771d7b1a53f64c40735f",
+      "publication_blob_sha256": "63f4237c6a3fa2c254504e45121dff251c5dd4e6032104fb79160583a1409e9d"
+    },
+    {
+      "path": "python/freetoken/models/qwen4_exp/weight.py",
+      "kind": "modified upstream FreeToken file",
+      "runtime_blob_sha256": "ecacc6495e224d73c5676c5d183e7bb252a4185724ea188def45391cd044047e",
+      "publication_blob_sha256": "4407f928891b1a071fc3a122f0a555b0e2c0cf9e039bf2f756f27f35b332d352"
+    },
+    {
+      "path": "python/freetoken/models/register.py",
+      "kind": "modified upstream FreeToken file",
+      "runtime_blob_sha256": "52a3a1a3ffc1524be00be6618c156c547c3911c2817aafc554e658d465c2625f",
+      "publication_blob_sha256": "7baf1945ce0542db4c9e61e5b102fcd8ac3d44b548d8b315262ed7397052092a"
+    },
+    {
+      "path": "python/freetoken/server/args.py",
+      "kind": "modified upstream FreeToken file",
+      "runtime_blob_sha256": "28d3f230bd3a2f460740d2401923903b442a7580b84d1746c60d8dacd6e4c379",
+      "publication_blob_sha256": "e371c7edf4f0917b79bd8018e9e9e6654c23d80f66521901967262cbfdc0591e"
+    },
+    {
+      "path": "python/freetoken/server/function_call_parser.py",
+      "kind": "modified upstream FreeToken file",
+      "runtime_blob_sha256": "60a628b30e6f579b796e3b31fc906f5fbdb0601823d22f5b4876ce0473d37a87",
+      "publication_blob_sha256": "93eaf963b279f87a529e1a4c8569c0e02a2e1ba8dc259c871786df440b3dc5ed"
+    },
+    {
+      "path": "python/freetoken/third_party/qwen4/LICENSE",
+      "kind": "publisher material",
+      "runtime_blob_sha256": "50cbab8a892c5f2993b8c7351a99182507472def3b1374558308605d99b86b32",
+      "publication_blob_sha256": "50cbab8a892c5f2993b8c7351a99182507472def3b1374558308605d99b86b32"
+    },
+    {
+      "path": "python/freetoken/third_party/qwen4/__init__.py",
+      "kind": "new port source or test",
+      "runtime_blob_sha256": "83255fc6e9aeef6698d2099b37b2cfeaedfe747f0c51807b91048a9bd71c214b",
+      "publication_blob_sha256": "83255fc6e9aeef6698d2099b37b2cfeaedfe747f0c51807b91048a9bd71c214b"
+    },
+    {
+      "path": "python/freetoken/third_party/qwen4/encoding_qwen4.py",
+      "kind": "publisher material",
+      "runtime_blob_sha256": "eb8360a87317b04d53d219b6fdad84424c97af352f7787ede0148855c4cb439b",
+      "publication_blob_sha256": "eb8360a87317b04d53d219b6fdad84424c97af352f7787ede0148855c4cb439b"
+    },
+    {
+      "path": "python/freetoken/tokenizer/qwen4.py",
+      "kind": "new port source or test",
+      "runtime_blob_sha256": "aebd1f6561d935f27120ce76fe31d7082888fff1a821929ecb367f21a08faaf7",
+      "publication_blob_sha256": "aebd1f6561d935f27120ce76fe31d7082888fff1a821929ecb367f21a08faaf7"
+    },
+    {
+      "path": "python/freetoken/tokenizer/tokenize.py",
+      "kind": "modified upstream FreeToken file",
+      "runtime_blob_sha256": "4edfa8b205be28008e4079620b62e19636cec3043c10f12d484064750b2b2efe",
+      "publication_blob_sha256": "79ca30dceac14ccdbdcd3fc67886703214a839c424323485fa9a0188260e402b"
+    },
+    {
+      "path": "python/freetoken/utils/hf.py",
+      "kind": "modified upstream FreeToken file",
+      "runtime_blob_sha256": "f507c404dc9c290dea4baf4001b9f90f6f403765061c432a6b26b95d92a74cd1",
+      "publication_blob_sha256": "267fb8acc1e48521ab2a8fe8ca5e988b0b26552c41d5d32818ba121fe16d8a60"
+    },
+    {
+      "path": "tests/models/qwen4_exp/test_released_gguf.py",
+      "kind": "new port source or test",
+      "runtime_blob_sha256": "9801fe42303a7bffbf7e4754919c043c0025146d6c58095344b9f565b971fa81",
+      "publication_blob_sha256": "9801fe42303a7bffbf7e4754919c043c0025146d6c58095344b9f565b971fa81"
+    },
+    {
+      "path": "tests/server/test_parser_auto_selection.py",
+      "kind": "modified upstream FreeToken file",
+      "runtime_blob_sha256": "b10d54a8510fa8c4390bb2c68ecbda1b0cff03498d7efd105d34e216a169ab7a",
+      "publication_blob_sha256": "d2de48941598e8228fd1aae4cfef4cd0376e8069ceb2fa64b0c09e91bf2ab53f"
+    },
+    {
+      "path": "tests/server/test_qwen4_tool_protocol.py",
+      "kind": "new port source or test",
+      "runtime_blob_sha256": "562bc04180eab181998d725a1e6c0bcef92b4cbd5a4c2f5e0704a6a9756a9a5f",
+      "publication_blob_sha256": "562bc04180eab181998d725a1e6c0bcef92b4cbd5a4c2f5e0704a6a9756a9a5f"
+    },
+    {
+      "path": "tests/server/test_streaming_model_matrix.py",
+      "kind": "modified upstream FreeToken file",
+      "runtime_blob_sha256": "591f53ba77f568a50fee729645910dcc54b1a759fb569b59b32147efb87af029",
+      "publication_blob_sha256": "ef84fb7fd3a1820cff731db711fae4b75cccb0fb2d5b93a0bbcdff5220402774"
+    },
+    {
+      "path": "tests/tokenizer/test_qwen4.py",
+      "kind": "new port source or test",
+      "runtime_blob_sha256": "34acb6341d747964dc84026b6d2858c84bddda0d63864ba90dfd048d9643812f",
+      "publication_blob_sha256": "34acb6341d747964dc84026b6d2858c84bddda0d63864ba90dfd048d9643812f"
+    }
+  ]
+}

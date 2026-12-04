@@ -1,0 +1,2128 @@
+diff --git a/docs/cli.md b/docs/cli.md
+index c826b14..8eb50f5 100644
+--- a/docs/cli.md
++++ b/docs/cli.md
+@@ -1,5 +1,7 @@
+ # CLI reference
+ 
++> Modified for the Qwen4 FreeToken port on December 3, 2026.
++
+ ```
+ ft <command> [args]
+ ```
+@@ -115,6 +117,19 @@ Speculative decoding needs `--tp 1` and runs without overlap scheduling; a targe
+ 
+ `dflash` keeps the draft's context in a per-request ring of the draft's sliding window (2048 positions for the released drafts) and, on a hybrid GDN target, in a window on the GDN state slots, so a prefix-cache hit restores it with the GDN snapshot; the window adds `(window + 64) x hidden` activation-dtype bytes to every GDN slot (`/v1/cache/status` counts them). A target without GDN layers needs `--cache-type naive`. DFlash v1 drafts are refused, and so is a quantized safetensors draft: the GGUF release is the quantized path. A quantized GGUF draft loads its linear weights at the file's own ggml types (Q4_K_M, Q5_K_M, Q6_K or Q8_0) and dequantizes only the selector codebooks and the K/V context copy; a BF16/F16/F32 GGUF loads floats throughout. With sampling, the drafts are drawn from the draft's own distribution over its top-16 candidates and verified by rejection sampling against the target's distribution, so the output distribution is the target's.
+ 
++Qwen4-35B-A3B GGUF can draft with its embedded NextN layer using
++`--speculative-algorithm mtp --speculative-num-steps 3`. For an independent
++Qwen4 MTP sidecar add `--speculative-draft-model-path /path/to/mtp-Qwen4-35B-A3B-Q8_0.gguf`.
++An invocation with `--enable-timings-report` returns the real proposed and
++accepted draft tokens as `timings.draft_n` and `timings.draft_n_accepted`.
++
++FreeToken uses a single RMS statistic across the hidden residual for Qwen4 MTP,
++as in the day-zero [SGLang implementation](https://github.com/sgl-project/sglang/blob/b69214f35e86050e9e7663fefb0836c2b630b323/python/sglang/srt/models/qwen4_exp_mtp.py)
++and [vLLM implementation](https://github.com/vllm-project/vllm/blob/dae9b505a388eb8ba63e7304ce0dc82ba9e1ed14/vllm/models/qwen4_exp/nvidia/mtp.py).
++Set `FREETOKEN_QWEN4_MTP_HIDDEN_RMS=per_stream` to compare the hidden normalization used by
++[llama.cpp b12973](https://github.com/ggml-org/llama.cpp/blob/b12973/src/models/qwen4exp.cpp#L642).
++This setting changes the draft normalization only. The target verifier still decides which tokens to accept.
++
+ ### API behaviour
+ 
+ | Flag | Default | Meaning |
+diff --git a/python/freetoken/models/gguf/tokenizer.py b/python/freetoken/models/gguf/tokenizer.py
+index c78428d..5f9dc5f 100644
+--- a/python/freetoken/models/gguf/tokenizer.py
++++ b/python/freetoken/models/gguf/tokenizer.py
+@@ -1,3 +1,4 @@
++# Modified for the Qwen4 FreeToken port on December 3, 2026.
+ """Build a HF fast tokenizer from a GGUF file's embedded tokenizer metadata.
+ 
+ transformers' ``AutoTokenizer.from_pretrained(gguf_file=...)`` first builds the HF model config from the GGUF, which needs the PyPI ``gguf`` package and an architecture transformers knows (``qwen4exp`` is not one).
+@@ -23,8 +24,8 @@ _BOS_PRE = frozenset((
+     "llama3", "llama-v3", "llama-bpe", "falcon3", "falcon-h1", "pixtral", "midm-2.0", "lfm2", "jina-v5-nano", "tekken", "chameleon",
+ ))
+ 
+-# Llama 3 and GLM pre-tokenizers, whose HF tokenizer and llama.cpp take a word that is one vocabulary token as is instead of merging it
+-_IGNORE_MERGES_PRE = frozenset(("llama3", "llama-v3", "llama-bpe", "glm4", "glm5"))
++# These BPE tokenizers accept an entire vocabulary piece before considering merges.
++_IGNORE_MERGES_PRE = frozenset(("llama3", "llama-v3", "llama-bpe", "glm4", "glm5", "qwen4"))
+ 
+ # DeepSeek-V4's pre-tokenizer (llama.cpp spells it "joyai-llm"; transformers maps no split
+ # for it): the three splits of the model's own tokenizer.json, in order
+@@ -41,7 +42,9 @@ _FLINT_SPLITS = (
+     r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+(?i:'s|'t|'re|'ve|'m|'ll|'d)?|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*(?i:'s|'t|'re|'ve|'m|'ll|'d)?| ?[\p{P}\p{S}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+",
+ )
+ 
+-_CUSTOM_SPLITS = {"joyai-llm": _JOYAI_LLM_SPLITS, "flint": _FLINT_SPLITS}
++# Qwen4's tiktoken pattern includes combining marks. The publisher applies no NFC normalization.
++_QWEN4_SPLIT = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
++_CUSTOM_SPLITS = {"joyai-llm": _JOYAI_LLM_SPLITS, "flint": _FLINT_SPLITS, "qwen4": (_QWEN4_SPLIT,)}
+ 
+ 
+ def _add_bos(meta: dict) -> bool:
+@@ -125,12 +128,17 @@ def load_gguf_tokenizer(model_path: str):
+     if pre in _IGNORE_MERGES_PRE:
+         fast.model.ignore_merges = True
+     # special: bos/eos/unk/pad as the file names them (None when absent) and the chat template
+-    return PreTrainedTokenizerFast(
++    tokenizer = PreTrainedTokenizerFast(
+         tokenizer_object=fast,
+         **_known_specials(special, fast),
+         add_bos_token=_add_bos(meta),
+         add_eos_token=bool(meta.get("tokenizer.ggml.add_eos_token")),
+     )
++    if pre == "qwen4":
++        from freetoken.tokenizer.qwen4 import attach_qwen4_encoder
++
++        return attach_qwen4_encoder(tokenizer)
++    return tokenizer
+ 
+ 
+ def gguf_eos_token_ids(model_path: str) -> set[int]:
+diff --git a/python/freetoken/models/qwen4_exp/gguf.py b/python/freetoken/models/qwen4_exp/gguf.py
+index 754e07e..4b4b9ca 100644
+--- a/python/freetoken/models/qwen4_exp/gguf.py
++++ b/python/freetoken/models/qwen4_exp/gguf.py
+@@ -1,3 +1,4 @@
++# Modified for the Qwen4 FreeToken port on December 3, 2026.
+ """Qwen3.8-Flash-Next from a llama.cpp ``qwen4exp`` GGUF: config from the GGUF metadata, tensor names, and the converter's transforms undone.
+ 
+ The llama.cpp converter (conversion/qwen.py, conversion/qwen4exp.py) stores every zero-centred norm as ``w + 1``, ``A_log`` as ``-exp(A_log)``, the squeezed conv kernels, the indexer projection split into q and k, and the GDN value heads in tiled order (k-head minor). Row reorders are undone on the packed bytes; ``ssm_out`` keeps its tiled columns and the GDN layer permutes its input instead (``Qwen4ExpArgs.gdn_out_heads_tiled``).
+@@ -31,8 +32,6 @@ _FAMILY_DEFAULTS = dict(
+     hidden_act="silu",
+     output_gate_type="sigmoid",
+     indexer_kv_heads=1,
+-    ngram_vocab_size_base=20000000,
+-    make_ngram_vocab_size_divisible_by=128,
+     split_ngram_parts=128,
+     norm_topk_prob=True,
+ )
+@@ -73,6 +72,12 @@ _TOP_LEAVES: dict[str, tuple[str, ...]] = {
+     "model.language_model.hyper_connection_mixer.input_mix_weight_up": ("output_hc_up",),
+ }
+ _LAYER_RE = re.compile(r"^model\.language_model\.layers\.(\d+)\.(.+)$")
++_MERGED_LEAVES = {
++    "attn_qkv": "attn_qkv_gate", "attn_gate": "attn_qkv_gate",
++    "ssm_beta": "ssm_beta_alpha", "ssm_alpha": "ssm_beta_alpha",
++    "hc_attn_down": "hc_attn_down_inject", "hc_attn_inject": "hc_attn_down_inject",
++    "hc_ffn_down": "hc_ffn_down_inject", "hc_ffn_inject": "hc_ffn_down_inject",
++}
+ 
+ 
+ def to_gguf(name: str, tensors: dict[str, int]) -> tuple[str, ...]:
+@@ -82,7 +87,12 @@ def to_gguf(name: str, tensors: dict[str, int]) -> tuple[str, ...]:
+     m = _LAYER_RE.match(name)
+     if m is None:
+         return ()
+-    return tuple(f"blk.{m.group(1)}.{leaf}" for leaf in _LAYER_LEAVES.get(m.group(2), ()))
++    prefix = f"blk.{m.group(1)}."
++    keys = []
++    for leaf in _LAYER_LEAVES.get(m.group(2), ()):
++        merged = _MERGED_LEAVES.get(leaf)
++        keys.append(prefix + merged if merged and prefix + merged + ".weight" in tensors else prefix + leaf)
++    return tuple(keys)
+ 
+ 
+ def parse_gguf_config(shim: GgufConfigShim) -> ModelConfig:
+@@ -92,7 +102,7 @@ def parse_gguf_config(shim: GgufConfigShim) -> ModelConfig:
+     # the PLE row sources read no weight scale, so refuse one instead of serving the table unscaled
+     if "per_layer_token_embd.scale" in index:
+         raise NotImplementedError(f"{shim.model_path}: a PLE table with a weight scale (per_layer_token_embd.scale) is not supported")
+-    if index and "blk.0.hc_attn_down.weight" not in index:
++    if index and not ({"blk.0.hc_attn_down.weight", "blk.0.hc_attn_down_inject.weight"} & index.keys()):
+         raise NotImplementedError(f"{shim.model_path}: no decoder layer tensors (blk.0.hc_attn_down), e.g. an MTP-only draft GGUF")
+     md = shim.metadata
+ 
+@@ -103,8 +113,11 @@ def parse_gguf_config(shim: GgufConfigShim) -> ModelConfig:
+     sections = [int(s) for s in kv("rope.dimension_sections")][:3]
+     ratios = [int(r) for r in kv("attention.compress_ratios")]
+     n_v = int(kv("ssm.time_step_rank"))
++    released_qwen4 = md.get("tokenizer.ggml.pre") == "qwen4"
+     text = SimpleNamespace(
+         **_FAMILY_DEFAULTS,
++        ngram_vocab_size_base=10000000 if released_qwen4 else 20000000,
++        make_ngram_vocab_size_divisible_by=512 if released_qwen4 else 128,
+         hidden_size=int(kv("embedding_length")),
+         # block_count also counts the MTP layers a GGUF may carry after the decoder
+         num_hidden_layers=int(kv("block_count")) - int(md.get(f"{_ARCH}.nextn_predict_layers", 0)),
+@@ -152,7 +165,7 @@ def parse_gguf_config(shim: GgufConfigShim) -> ModelConfig:
+         image_token_id = md.get(f"{_ARCH}.ple.image_token_id")
+     hf_like = SimpleNamespace(
+         text_config=text,
+-        model_type="qwen4_exp",
++        model_type="qwen4_moe" if released_qwen4 else "qwen4_exp",
+         architectures=list(shim.architectures),
+         image_token_id=None if image_token_id is None else int(image_token_id),
+         vision_config=getattr(shim, "vision_config", None),
+@@ -187,11 +200,21 @@ def iter_gguf_weights(
+     from freetoken.utils import cached_load_hf_config
+ 
+     config = parse_gguf_config(cached_load_hf_config(model_path))
++    yield from _iter_decoder_weights(model_path, config, include_vision=include_vision)
++
++
++def iter_nextn_weights(model_path: str, config: ModelConfig, block: int):
++    yield from _iter_decoder_weights(model_path, config, include_vision=False, nextn_block=block)
++
++
++def _iter_decoder_weights(model_path, config, *, include_vision, nextn_block=None):
++    from freetoken.models.gguf.reader import load_gguf_metadata
++
+     vision = include_vision and config.is_multimodal
+-    log_mmproj(model_path, vision)
++    if nextn_block is None:
++        log_mmproj(model_path, vision)
+     index = gguf_tensor_index(model_path)
+-    md = cached_load_hf_config(model_path).metadata
+-    g = config.linear_attention_group()
++    md = load_gguf_metadata(model_path)
+     hidden = config.hidden_size
+ 
+     def t(name: str) -> GgufTensorInfo:
+@@ -200,32 +223,61 @@ def iter_gguf_weights(
+     def norm(name: str) -> torch.Tensor:
+         return float_tensor(t(name)).float() - 1.0
+ 
++    def matrix_pair(blk: str, left: str, right: str, left_rows: int):
++        # New converters concatenate these projections along output rows after GDN reordering.
++        merged = index.get(f"{blk}.{_MERGED_LEAVES[left]}.weight")
++        if merged is not None:
++            rows = matrix(merged)
++            return [merged, merged], [rows[:left_rows], rows[left_rows:]]
++        infos = [t(f"{blk}.{leaf}") for leaf in (left, right)]
++        return infos, [matrix(info) for info in infos]
++
+     def hc(prefix: str, src: str) -> Iterator[tuple[str, torch.Tensor]]:
+-        down, inject, up = (t(f"{src}_{p}") for p in ("down", "inject", "up"))
+-        yield from fused(f"{prefix}.input_mix_weight_down_block_inject", [down, inject], [matrix(down), matrix(inject)],
++        blk, leaf = src.rsplit(".", 1)
++        infos, rows = matrix_pair(blk, f"{leaf}_down", f"{leaf}_inject", config.qwen4_args.hc_lowrank)
++        up = t(f"{src}_up")
++        yield from fused(f"{prefix}.input_mix_weight_down_block_inject", infos, rows,
+                          hidden * config.qwen4_args.hc_count, pad_to=16)
+         yield from fused(f"{prefix}.input_mix_weight_up", [up], [matrix(up)], config.qwen4_args.hc_lowrank)
+         yield f"{prefix}.hc_norm.weight", norm(f"{src}_norm")
+ 
+-    yield from fused("model.embed_tokens", [t("token_embd")], [matrix(t("token_embd"))], hidden)
+-    yield from fused("lm_head", [t("output")], [matrix(t("output"))], hidden)
++    if nextn_block is None:
++        yield from fused("model.embed_tokens", [t("token_embd")], [matrix(t("token_embd"))], hidden)
++        yield from fused("lm_head", [t("output")], [matrix(t("output"))], hidden)
++        mixer, head = "model.hyper_connection_mixer", "output_hc"
++    else:
++        from freetoken.third_party.gguf.constants import GGML_QUANT_SIZES, GGMLQuantizationType
++
++        src = f"blk.{nextn_block}.nextn"
++        eh = t(f"{src}.eh_proj")
++        block_size, _ = GGML_QUANT_SIZES[GGMLQuantizationType(eh.ggml_type)]
++        if eh.ne != (2 * hidden, hidden) or hidden % block_size:
++            raise ValueError(f"{eh.name}: cannot split embedding and hidden projections at column {hidden}")
++        # llama.cpp concatenates fc_embedding and fc_hidden on the input axis,
++        # at a quantization block boundary. The two matrices keep their original packed bytes.
++        for name, rows in zip(("fc_embedding", "fc_hidden"), matrix(eh).chunk(2, dim=1)):
++            yield from fused(name, [eh], [rows.contiguous()], hidden)
++        yield "pre_fc_norm_embedding.weight", norm(f"{src}.enorm")
++        yield "pre_fc_norm_hidden.weight", norm(f"{src}.hnorm")
++        mixer, head = "hyper_connection_mixer", f"{src}.hc_head"
+     for proj, k in (("down", hidden * config.qwen4_args.hc_count), ("up", config.qwen4_args.hc_lowrank)):
+-        info = t(f"output_hc_{proj}")
+-        yield from fused(f"model.hyper_connection_mixer.input_mix_weight_{proj}", [info], [matrix(info)], k)
+-    yield "model.hyper_connection_mixer.hc_norm.weight", norm("output_hc_norm")
++        info = t(f"{head}_{proj}")
++        yield from fused(f"{mixer}.input_mix_weight_{proj}", [info], [matrix(info)], k)
++    yield f"{mixer}.hc_norm.weight", norm(f"{head}_norm")
+ 
+     for layer in range(config.num_layers):
+-        blk, pre = f"blk.{layer}", f"model.layers.{layer}"
++        blk, pre = (f"blk.{layer}", f"model.layers.{layer}") if nextn_block is None else (f"blk.{nextn_block}", "layers.0")
+         if config.is_linear_layer(layer):
++            g = config.linear_attention_group()
+             la = f"{pre}.linear_attn"
+             nk, dk = g.num_key_heads, g.key_head_dim
+-            qkv, gate = t(f"{blk}.attn_qkv"), t(f"{blk}.attn_gate")
+-            qkv_rows = matrix(qkv)
+             v_start = 2 * nk * dk
++            qkv_len = v_start + g.num_value_heads * g.value_head_dim
++            (qkv, gate), (qkv_rows, z_rows) = matrix_pair(blk, "attn_qkv", "attn_gate", qkv_len)
+             qkv_rows = torch.cat([qkv_rows[:v_start], _untile(qkv_rows[v_start:], nk, g.value_head_dim)])
+-            z_rows = _untile(matrix(gate), nk, g.value_head_dim)
+-            beta_info, alpha_info = t(f"{blk}.ssm_beta"), t(f"{blk}.ssm_alpha")
+-            beta, alpha = (_untile(matrix(i), nk, 1) for i in (beta_info, alpha_info))
++            z_rows = _untile(z_rows, nk, g.value_head_dim)
++            (beta_info, alpha_info), ba = matrix_pair(blk, "ssm_beta", "ssm_alpha", g.num_value_heads)
++            beta, alpha = (_untile(rows, nk, 1) for rows in ba)
+             if is_quantized(qkv.ggml_type) or is_quantized(gate.ggml_type):
+                 yield from fused(f"{la}.in_proj_qkvz", [qkv, gate], [qkv_rows, z_rows], hidden)
+                 yield from fused(f"{la}.in_proj_ba", [beta_info, alpha_info], [beta, alpha], hidden)
+diff --git a/python/freetoken/models/qwen4_exp/mtp.py b/python/freetoken/models/qwen4_exp/mtp.py
+index e86fc29..e99e305 100644
+--- a/python/freetoken/models/qwen4_exp/mtp.py
++++ b/python/freetoken/models/qwen4_exp/mtp.py
+@@ -1,13 +1,15 @@
++# Modified for the Qwen4 FreeToken port on December 3, 2026.
+ """Qwen3.8-Flash-Next MTP draft: the checkpoint's own ``mtp.*`` layer, one QSA decoder layer over the hyper-connection streams.
+ 
+ Draft row c reads the target's residual streams before the final mix, ``R_c [hc_count*hidden]``, and the token after it::
+ 
+     e     = fc_embedding(norm_e(embed(x_{c+1})))
+-    R_in  = fc_hidden(norm_h(R_c)) per stream + e      # norm_h: one RMS statistic over all hc_count*hidden
++    R_in  = fc_hidden(norm_h(R_c)) per stream + e
+     R_out = layer(R_in)                                # QSA attention + routed MoE, no PLE
+     logits = lm_head(mixer(R_out))
+ 
+-``R_out`` relays to the next draft step. The weights come from the checkpoint's ``mtp.*`` tensors, or from a Strata MTP pack (a GGUF with the same names, stacked ggml experts).
++``R_out`` relays to the next draft step. Draft weights can come from the HF checkpoint,
++a Strata pack, or a llama.cpp NextN block embedded in a GGUF or supplied as a sidecar.
+ """
+ 
+ from __future__ import annotations
+@@ -24,9 +26,9 @@ from freetoken.layers import GemmaPlusOneRMSNorm, LinearReplicated, OPList
+ from freetoken.layers.base import BaseOP
+ from freetoken.layers.quantization import finalize_quant
+ from freetoken.models.config import FullAttentionGroupConfig
+-from freetoken.utils import torch_dtype
++from freetoken.utils import init_logger, torch_dtype
+ 
+-from .hc import GatedResidual
++from .hc import GatedResidual, GroupedPlusOneRMSNorm
+ from .model import Qwen4ExpDecoderLayer
+ from .weight import iter_mtp_expert_pieces, iter_mtp_weights
+ 
+@@ -36,6 +38,7 @@ if TYPE_CHECKING:
+ 
+ 
+ _PACK_EXPERT_RE = re.compile(r"^(mtp\.layers\.0\.mlp\.experts)\.0\.(gate|up|down)_proj$")
++logger = init_logger(__name__)
+ 
+ 
+ def _pack_tensors(name: str, tensors: dict[str, int]) -> tuple[str, ...]:
+@@ -93,14 +96,44 @@ def _pack_expert_banks(model_path: str, device: torch.device):
+     return ExpertBanks("gguf", sources, kind=QuantKind.GGUF, kernel="ggml", layout=None)
+ 
+ 
+-def _pack_quant(model_path: str):
++def _nextn_block(path: str):
++    from freetoken.models.gguf.reader import load_gguf_metadata, gguf_tensor_index
++
++    md = load_gguf_metadata(path)
++    if md.get("general.architecture") != "qwen4exp" or not md.get("qwen4exp.nextn_predict_layers"):
++        return None
++    if md["qwen4exp.nextn_predict_layers"] != 1:
++        raise ValueError(f"{path}: expected one Qwen4 NextN block")
++    block = int(md["qwen4exp.block_count"]) - 1
++    if f"blk.{block}.nextn.eh_proj.weight" not in gguf_tensor_index(path):
++        return None
++    return block
++
++
++def _nextn_tensors(name, types, block):
++    from .gguf import to_gguf
++
++    src = f"blk.{block}.nextn"
++    if name in ("mtp.fc_hidden", "mtp.fc_embedding"):
++        return (f"{src}.eh_proj",)
++    if name.startswith("mtp.hyper_connection_mixer.input_mix_weight_"):
++        return (f"{src}.hc_head_{name.rsplit('_', 1)[1]}",)
++    if name.startswith("mtp.layers.0."):
++        return to_gguf(f"model.language_model.layers.{block}." + name.removeprefix("mtp.layers.0."), types)
++    return ()
++
++
++def _pack_quant(model_path: str, nextn=None):
++    from functools import partial
+     from freetoken.layers.quantization import GGUFConfig, NameMap
+     from freetoken.models.gguf.reader import gguf_tensor_index
+     from freetoken.models.register import get_model_spec
+ 
+-    packed = get_model_spec("Qwen4ExpForConditionalGeneration").packed_modules_mapping
++    registry_key = "Qwen4ExpForConditionalGeneration" if nextn is None else "Qwen4ExpGGUFForCausalLM"
++    packed = get_model_spec(registry_key).packed_modules_mapping
+     types = {name: info.ggml_type for name, info in gguf_tensor_index(model_path).items()}
+-    return GGUFConfig(types, _pack_tensors, name_map=NameMap(packed=packed))
++    lookup = _pack_tensors if nextn is None else partial(_nextn_tensors, block=nextn)
++    return GGUFConfig(types, lookup, name_map=NameMap(packed=packed))
+ 
+ 
+ def draft_config(config: ModelConfig) -> ModelConfig:
+@@ -116,6 +149,14 @@ def draft_config(config: ModelConfig) -> ModelConfig:
+     )
+ 
+ 
++def _hidden_norm(hidden, streams, eps, mode):
++    if mode == "full":
++        return GemmaPlusOneRMSNorm(hidden * streams, eps=eps)
++    if mode == "per_stream":
++        return GroupedPlusOneRMSNorm(hidden * streams, eps, streams)
++    raise ValueError("FREETOKEN_QWEN4_MTP_HIDDEN_RMS must be full or per_stream")
++
++
+ class Qwen4ExpMTPDraft(BaseOP):
+     attention_backend = "qsa_sparse"
+     draft_config = staticmethod(draft_config)
+@@ -130,15 +171,15 @@ class Qwen4ExpMTPDraft(BaseOP):
+         from freetoken.models.loader import safetensors_weight_map
+ 
+         if is_gguf_path(path):
+-            if not any(name.startswith("mtp.") for name in gguf_tensor_index(path)):
+-                raise ValueError(f"{path} has no mtp.* tensors; pass a GGUF that carries them (a Strata MTP pack) with --speculative-draft-model-path")
++            if _nextn_block(path) is None and not any(name.startswith("mtp.") for name in gguf_tensor_index(path)):
++                raise ValueError(f"{path} has no MTP weights; pass a matching NextN GGUF or Strata pack with --speculative-draft-model-path")
+         elif is_gguf_path(target_path):
+             # a draft read from a folder takes the target's quant config, which for a GGUF target describes GGUF tensors
+             raise ValueError(f"a GGUF target needs a GGUF draft that carries mtp.* tensors (a Strata MTP pack), not {path}")
+         elif os.path.isdir(path) and not any(name.startswith("mtp.") for name in safetensors_weight_map(path)):
+             raise ValueError(f"{path} has no mtp.* tensors")
+ 
+-    def __init__(self, config: ModelConfig, target_model, quant=None) -> None:
++    def __init__(self, config: ModelConfig, target_model, quant=None, hidden_rms="full") -> None:
+         draft = draft_config(config)
+         # a Strata pack carries its own ggml types
+         self.config = draft = draft if quant is None else dataclasses.replace(draft, quant=quant)
+@@ -147,7 +188,8 @@ class Qwen4ExpMTPDraft(BaseOP):
+         self.fc_embedding = LinearReplicated(hidden, hidden, has_bias=False, quant_config=draft.quant, prefix="mtp.fc_embedding")
+         self.fc_hidden = LinearReplicated(hidden, hidden, has_bias=False, quant_config=draft.quant, prefix="mtp.fc_hidden")
+         self.pre_fc_norm_embedding = GemmaPlusOneRMSNorm(hidden, eps=draft.rms_norm_eps)
+-        self.pre_fc_norm_hidden = GemmaPlusOneRMSNorm(self.hc_count * hidden, eps=draft.rms_norm_eps)
++        # Day-zero SGLang and vLLM normalize the full residual before splitting its HC streams.
++        self.pre_fc_norm_hidden = _hidden_norm(hidden, self.hc_count, draft.rms_norm_eps, hidden_rms)
+         self.layers = OPList([Qwen4ExpDecoderLayer(draft, 0, prefix="mtp.layers.0")])
+         self.hyper_connection_mixer = GatedResidual(draft, use_combine=False, prefix="mtp.hyper_connection_mixer")
+         # the target's own module; an underscore name keeps it out of this module's state dict
+@@ -159,11 +201,23 @@ class Qwen4ExpMTPDraft(BaseOP):
+         from freetoken.moe.expert_banks import attach_resident_banks, build_expert_banks
+ 
+         pack = is_gguf_path(model_path)
++        nextn = _nextn_block(model_path) if pack else None
++        hidden_rms = os.environ.get("FREETOKEN_QWEN4_MTP_HIDDEN_RMS", "full") if nextn is not None else "full"
++        if nextn is not None and nextn != config.num_layers:
++            raise ValueError(f"{model_path}: NextN block {nextn} does not follow the target's {config.num_layers} layers")
++        if nextn is not None:
++            logger.info("Qwen4 MTP: GGUF block %s from %s, hidden RMS=%s, shared target embedding/head",
++                        nextn, model_path, hidden_rms)
+         with torch.device("meta"), torch_dtype(dtype):
+-            draft = cls(config, target_model, _pack_quant(model_path) if pack else None)
++            draft = cls(config, target_model, _pack_quant(model_path, nextn) if pack else None, hidden_rms)
+         expected = draft.state_dict()
+         loaded = {}
+-        weights = _iter_pack_weights(model_path, draft.config) if pack else iter_mtp_weights(model_path, device)
++        if nextn is not None:
++            from .gguf import iter_nextn_weights
++
++            weights = iter_nextn_weights(model_path, draft.config, nextn)
++        else:
++            weights = _iter_pack_weights(model_path, draft.config) if pack else iter_mtp_weights(model_path, device)
+         for name, tensor in weights:
+             if name not in expected:
+                 raise ValueError(f"{model_path}: unexpected MTP tensor {name!r}")
+@@ -173,7 +227,11 @@ class Qwen4ExpMTPDraft(BaseOP):
+         draft.load_state_dict(loaded)
+         # packed by the layer's own expert method, as the target's resident layers are
+         moe = draft.layers.op_list[0].mlp.experts
+-        if pack:
++        if nextn is not None:
++            from freetoken.models.gguf.experts import load_gguf_expert_banks
++
++            banks = load_gguf_expert_banks(model_path, 1, first_layer=nextn, device=device)
++        elif pack:
+             banks = _pack_expert_banks(model_path, device)
+         else:
+             pieces = iter_mtp_expert_pieces(model_path)
+diff --git a/python/freetoken/models/qwen4_exp/weight.py b/python/freetoken/models/qwen4_exp/weight.py
+index 15b7b05..1ab0492 100644
+--- a/python/freetoken/models/qwen4_exp/weight.py
++++ b/python/freetoken/models/qwen4_exp/weight.py
+@@ -1,3 +1,4 @@
++# Modified for the Qwen4 FreeToken port on December 3, 2026.
+ """Qwen3.8-Flash-Next checkpoint reader (bf16, block-fp8, ModelOpt and llm-compressor exports).
+ 
+ Three separate paths, because the checkpoint's three weight classes live in different places:
+@@ -41,7 +42,7 @@ _EXPERT_KEY_RE = (
+     r"^model\.language_model\.layers\.(?P<layer>\d+)\.mlp\.experts\.(?P<expert>\d+)\."
+     r"(?P<proj>gate_proj|up_proj|down_proj)\.(?P<kind>{kinds})$"
+ )
+-_EXPERT_RE = re.compile(r"\.mlp\.experts\.\d+\.")
++_EXPERT_RE = re.compile(r"\.mlp\.experts\.(?:\d+\.|(?:gate_up|down)_proj$)")
+ # role -> the expert bank reader's canonical (ModelOpt) tensor kind
+ _BANK_KINDS = {"weight": "weight", "weight_scale": "weight_scale", "weight_global": "weight_scale_2"}
+ 
+diff --git a/python/freetoken/models/register.py b/python/freetoken/models/register.py
+index 6569e1b..955e874 100644
+--- a/python/freetoken/models/register.py
++++ b/python/freetoken/models/register.py
+@@ -1,3 +1,4 @@
++# Modified for the Qwen4 FreeToken port on December 3, 2026.
+ from __future__ import annotations
+ 
+ import importlib
+@@ -572,6 +573,8 @@ _MODEL_REGISTRY: dict[str, ModelSpec] = {
+         unquantized_modules=("*.self_attn.kv_b_proj",),
+     ),
+ }
++# The publisher's Qwen4Moe text and vision towers inherit Qwen4Exp unchanged.
++_MODEL_REGISTRY["Qwen4MoeForConditionalGeneration"] = _MODEL_REGISTRY["Qwen4ExpForConditionalGeneration"]
+ 
+ 
+ def get_model_spec(model_architecture: str) -> ModelSpec:
+diff --git a/python/freetoken/server/args.py b/python/freetoken/server/args.py
+index 75bb23e..2e21bc6 100644
+--- a/python/freetoken/server/args.py
++++ b/python/freetoken/server/args.py
+@@ -1,3 +1,4 @@
++# Modified for the Qwen4 FreeToken port on December 3, 2026.
+ from __future__ import annotations
+ 
+ import argparse
+@@ -204,7 +205,10 @@ def parse_args(
+         try:
+             from freetoken.utils import cached_load_hf_config
+ 
+-            cfg = cached_load_hf_config(model_path).to_dict()
++            config = cached_load_hf_config(model_path)
++            if getattr(config, "metadata", {}).get("tokenizer.ggml.pre") == "qwen4":
++                return "qwen4"
++            cfg = config.to_dict()
+         except Exception:
+             cfg = {}
+ 
+@@ -236,7 +240,9 @@ def parse_args(
+             return "inkling2"
+         if "gemma4" in marker:
+             return "gemma4"
+-        if "qwen4_exp" in marker or "qwen4exp" in marker or "qwen3.8-flash" in marker:
++        if any(name in marker for name in ("qwen4_moe", "qwen4moeforconditionalgeneration", "qwen4-35b")):
++            return "qwen4"
++        if any(name in marker for name in ("qwen4_exp", "qwen4exp", "qwen3.8-flash")):
+             return "qwen3_coder"
+         if (
+             "qwen3_5" in marker
+@@ -285,7 +291,8 @@ def parse_args(
+             tag in marker for tag in ("v4", "deepseek_v4", "v3.2", "v32")
+         ):
+             return "deepseekv32"
+-        if "qwen4_exp" in marker or "qwen4exp" in marker or "qwen3.8-flash" in marker:
++        if any(name in marker for name in ("qwen4_exp", "qwen4exp", "qwen3.8-flash",
++                                            "qwen4_moe", "qwen4moeforconditionalgeneration", "qwen4-35b")):
+             return "qwen3"
+         if "qwen3" in marker or "qwen3.5" in marker or "qwen3_5" in marker:
+             return "qwen3"
+@@ -667,6 +674,7 @@ def parse_args(
+             "qwen",
+             "qwen25",
+             "qwen3_coder",
++            "qwen4",
+             "ricursive",
+             "mistral",
+             "deepseekv32",
+diff --git a/python/freetoken/server/function_call_parser.py b/python/freetoken/server/function_call_parser.py
+index 5125977..145b02e 100644
+--- a/python/freetoken/server/function_call_parser.py
++++ b/python/freetoken/server/function_call_parser.py
+@@ -1,3 +1,4 @@
++# Modified for the Qwen4 FreeToken port on December 3, 2026.
+ # Adapted from LightLLM [https://github.com/ModelTC/lightllm/blob/main/lightllm/server/function_call_parser.py]
+ # Copyright 2025 ModelTC Team
+ # Copyright 2023-2024 SGLang Team
+@@ -709,6 +710,11 @@ class InvokeParamStreamMixin:
+             return text[:-1] if text[-1:] and text[-1:] in self._ps_trim else text
+         return text.rstrip(self._ps_trim)
+ 
++    def _ps_find_opener(self, buf: str) -> tuple[int, int]:
++        pos = buf.find(self._ps_outer_open)
++        hold = self._ends_with_partial_token(buf, self._ps_outer_open) if pos == -1 else 0
++        return pos, hold
++
+     def parse_streaming_increment(self, new_text: str, tools: List[Tool]) -> StreamingParseResult:
+         self._buffer += new_text
+         if not hasattr(self, "_tool_indices"):
+@@ -746,9 +752,8 @@ class InvokeParamStreamMixin:
+             if mode == "idle":
+                 if calls:
+                     break  # text after a call defers to the next step (wire order)
+-                pos = buf.find(self._ps_outer_open)
++                pos, hold = self._ps_find_opener(buf)
+                 if pos == -1:
+-                    hold = self._ends_with_partial_token(buf, self._ps_outer_open)
+                     release = buf[: len(buf) - hold] if hold else buf
+                     if release:
+                         normal_parts.append(release)
+@@ -2097,6 +2102,81 @@ class Qwen3CoderDetector(InvokeParamStreamMixin, BaseFormatDetector):
+         return StreamingParseResult(normal_text=normal_text, calls=calls)
+ 
+ 
++class Qwen4Detector(InvokeParamStreamMixin, BaseFormatDetector):
++    """Released Qwen4 delimits parameters by lines and decodes their bodies as JSON or text."""
++
++    toolcall_opener = _ps_outer_open = "<tool_call>"
++    _ps_outer_close = "</tool_call>"
++    _ps_invoke_open_prefix = "\n<function="
++    _ps_invoke_open_re = re.compile(r"\n<function=([^>\r\n]+)>(?=\r?\n)")
++    _ps_invoke_close = "\n</function>"
++    _ps_param_open_prefix = "\n<parameter="
++    _ps_param_open_re = re.compile(r"\n<parameter=([^>\r\n]+)>\r?\n")
++    _ps_param_close = "\n</parameter>"
++    _outer_prefixes = ("<tool_call>\n<function=", "<tool_call>\r\n<function=")
++
++    def __init__(self):
++        super().__init__()
++        self.bot_token, self.eot_token = self._ps_outer_open, self._ps_outer_close
++        self.tool_call_separator = ""
++
++    def has_tool_call(self, text: str) -> bool:
++        return any(prefix in text for prefix in self._outer_prefixes)
++
++    def _ps_find_opener(self, buf: str) -> tuple[int, int]:
++        # A bare <tool_call> can also be ordinary prose. Wait for its function header.
++        matches = [buf.find(prefix) for prefix in self._outer_prefixes]
++        pos = min((idx for idx in matches if idx >= 0), default=-1)
++        if pos >= 0:
++            return pos, 0
++        start = buf.rfind(self._ps_outer_open)
++        if start >= 0 and any(prefix.startswith(buf[start:]) for prefix in self._outer_prefixes):
++            return -1, len(buf) - start
++        return -1, self._ends_with_partial_token(buf, self._ps_outer_open)
++
++    def finish_streaming(self) -> str:
++        if getattr(self, "_ps_mode", "idle") == "idle":
++            residual, self._buffer = self._buffer, ""
++            return residual
++        return super().finish_streaming()
++
++    def _schema_param_type(self, param_name: str, param_config: Dict, missing: str = "") -> str:
++        # The publisher parses JSON regardless of the advertised schema. Wait for the complete
++        # parameter before emitting its JSON representation, including for declared strings.
++        return "json"
++
++    def _ps_trim_leading(self, text: str) -> str:
++        return text  # The opening tag consumed the line ending.
++
++    def _ps_trim_trailing(self, text: str) -> str:
++        return text.removesuffix("\r")  # The closing delimiter starts at LF in both LF and CRLF.
++
++    def _ps_convert_value(self, key: str, raw: str) -> Any:
++        try:
++            return json.loads(raw)
++        except (json.JSONDecodeError, ValueError):
++            return raw
++
++    def detect_and_parse(self, text: str, tools: List[Tool]) -> StreamingParseResult:
++        from freetoken.third_party.qwen4.encoding_qwen4 import _TOOLCALL_RE, _parse_parameters
++
++        tool_indices = self._get_tool_indices(tools)
++        normal, calls = [], []
++        end = 0
++        for match in _TOOLCALL_RE.finditer(text):
++            normal.append(text[end:match.start()])
++            end = match.end()
++            name = match.group("name")
++            if name in tool_indices or _should_forward_unknown_tool(name):
++                args = _parse_parameters(match.group("body"))
++                calls.append(ToolCallItem(tool_index=len(calls), name=name,
++                                          parameters=json.dumps(args, ensure_ascii=False)))
++            else:
++                logger.warning(f"Model attempted to call undefined function: {name}")
++        normal.append(text[end:])
++        return StreamingParseResult(normal_text="".join(normal), calls=calls)
++
++
+ class Gemma4Detector(BaseFormatDetector):
+     """FreeToken serving adapter for Gemma4's compact tool-call format."""
+     toolcall_opener = "<|tool_call>"
+@@ -3725,6 +3805,7 @@ class FunctionCallParser:
+         "qwen": Qwen25Detector,
+         "qwen25": Qwen25Detector,
+         "qwen3_coder": Qwen3CoderDetector,
++        "qwen4": Qwen4Detector,
+         "ricursive": RippleDetector,
+     }
+ 
+diff --git a/python/freetoken/third_party/qwen4/LICENSE b/python/freetoken/third_party/qwen4/LICENSE
+new file mode 100644
+index 0000000..1d5180a
+--- /dev/null
++++ b/python/freetoken/third_party/qwen4/LICENSE
+@@ -0,0 +1,202 @@
++
++                                 Apache License
++                           Version 2.0, January 2004
++                        http://www.apache.org/licenses/
++
++   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
++
++   1. Definitions.
++
++      "License" shall mean the terms and conditions for use, reproduction,
++      and distribution as defined by Sections 1 through 9 of this document.
++
++      "Licensor" shall mean the copyright owner or entity authorized by
++      the copyright owner that is granting the License.
++
++      "Legal Entity" shall mean the union of the acting entity and all
++      other entities that control, are controlled by, or are under common
++      control with that entity. For the purposes of this definition,
++      "control" means (i) the power, direct or indirect, to cause the
++      direction or management of such entity, whether by contract or
++      otherwise, or (ii) ownership of fifty percent (50%) or more of the
++      outstanding shares, or (iii) beneficial ownership of such entity.
++
++      "You" (or "Your") shall mean an individual or Legal Entity
++      exercising permissions granted by this License.
++
++      "Source" form shall mean the preferred form for making modifications,
++      including but not limited to software source code, documentation
++      source, and configuration files.
++
++      "Object" form shall mean any form resulting from mechanical
++      transformation or translation of a Source form, including but
++      not limited to compiled object code, generated documentation,
++      and conversions to other media types.
++
++      "Work" shall mean the work of authorship, whether in Source or
++      Object form, made available under the License, as indicated by a
++      copyright notice that is included in or attached to the work
++      (an example is provided in the Appendix below).
++
++      "Derivative Works" shall mean any work, whether in Source or Object
++      form, that is based on (or derived from) the Work and for which the
++      editorial revisions, annotations, elaborations, or other modifications
++      represent, as a whole, an original work of authorship. For the purposes
++      of this License, Derivative Works shall not include works that remain
++      separable from, or merely link (or bind by name) to the interfaces of,
++      the Work and Derivative Works thereof.
++
++      "Contribution" shall mean any work of authorship, including
++      the original version of the Work and any modifications or additions
++      to that Work or Derivative Works thereof, that is intentionally
++      submitted to Licensor for inclusion in the Work by the copyright owner
++      or by an individual or Legal Entity authorized to submit on behalf of
++      the copyright owner. For the purposes of this definition, "submitted"
++      means any form of electronic, verbal, or written communication sent
++      to the Licensor or its representatives, including but not limited to
++      communication on electronic mailing lists, source code control systems,
++      and issue tracking systems that are managed by, or on behalf of, the
++      Licensor for the purpose of discussing and improving the Work, but
++      excluding communication that is conspicuously marked or otherwise
++      designated in writing by the copyright owner as "Not a Contribution."
++
++      "Contributor" shall mean Licensor and any individual or Legal Entity
++      on behalf of whom a Contribution has been received by Licensor and
++      subsequently incorporated within the Work.
++
++   2. Grant of Copyright License. Subject to the terms and conditions of
++      this License, each Contributor hereby grants to You a perpetual,
++      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
++      copyright license to reproduce, prepare Derivative Works of,
++      publicly display, publicly perform, sublicense, and distribute the
++      Work and such Derivative Works in Source or Object form.
++
++   3. Grant of Patent License. Subject to the terms and conditions of
++      this License, each Contributor hereby grants to You a perpetual,
++      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
++      (except as stated in this section) patent license to make, have made,
++      use, offer to sell, sell, import, and otherwise transfer the Work,
++      where such license applies only to those patent claims licensable
++      by such Contributor that are necessarily infringed by their
++      Contribution(s) alone or by combination of their Contribution(s)
++      with the Work to which such Contribution(s) was submitted. If You
++      institute patent litigation against any entity (including a
++      cross-claim or counterclaim in a lawsuit) alleging that the Work
++      or a Contribution incorporated within the Work constitutes direct
++      or contributory patent infringement, then any patent licenses
++      granted to You under this License for that Work shall terminate
++      as of the date such litigation is filed.
++
++   4. Redistribution. You may reproduce and distribute copies of the
++      Work or Derivative Works thereof in any medium, with or without
++      modifications, and in Source or Object form, provided that You
++      meet the following conditions:
++
++      (a) You must give any other recipients of the Work or
++          Derivative Works a copy of this License; and
++
++      (b) You must cause any modified files to carry prominent notices
++          stating that You changed the files; and
++
++      (c) You must retain, in the Source form of any Derivative Works
++          that You distribute, all copyright, patent, trademark, and
++          attribution notices from the Source form of the Work,
++          excluding those notices that do not pertain to any part of
++          the Derivative Works; and
++
++      (d) If the Work includes a "NOTICE" text file as part of its
++          distribution, then any Derivative Works that You distribute must
++          include a readable copy of the attribution notices contained
++          within such NOTICE file, excluding those notices that do not
++          pertain to any part of the Derivative Works, in at least one
++          of the following places: within a NOTICE text file distributed
++          as part of the Derivative Works; within the Source form or
++          documentation, if provided along with the Derivative Works; or,
++          within a display generated by the Derivative Works, if and
++          wherever such third-party notices normally appear. The contents
++          of the NOTICE file are for informational purposes only and
++          do not modify the License. You may add Your own attribution
++          notices within Derivative Works that You distribute, alongside
++          or as an addendum to the NOTICE text from the Work, provided
++          that such additional attribution notices cannot be construed
++          as modifying the License.
++
++      You may add Your own copyright statement to Your modifications and
++      may provide additional or different license terms and conditions
++      for use, reproduction, or distribution of Your modifications, or
++      for any such Derivative Works as a whole, provided Your use,
++      reproduction, and distribution of the Work otherwise complies with
++      the conditions stated in this License.
++
++   5. Submission of Contributions. Unless You explicitly state otherwise,
++      any Contribution intentionally submitted for inclusion in the Work
++      by You to the Licensor shall be under the terms and conditions of
++      this License, without any additional terms or conditions.
++      Notwithstanding the above, nothing herein shall supersede or modify
++      the terms of any separate license agreement you may have executed
++      with Licensor regarding such Contributions.
++
++   6. Trademarks. This License does not grant permission to use the trade
++      names, trademarks, service marks, or product names of the Licensor,
++      except as required for reasonable and customary use in describing the
++      origin of the Work and reproducing the content of the NOTICE file.
++
++   7. Disclaimer of Warranty. Unless required by applicable law or
++      agreed to in writing, Licensor provides the Work (and each
++      Contributor provides its Contributions) on an "AS IS" BASIS,
++      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
++      implied, including, without limitation, any warranties or conditions
++      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
++      PARTICULAR PURPOSE. You are solely responsible for determining the
++      appropriateness of using or redistributing the Work and assume any
++      risks associated with Your exercise of permissions under this License.
++
++   8. Limitation of Liability. In no event and under no legal theory,
++      whether in tort (including negligence), contract, or otherwise,
++      unless required by applicable law (such as deliberate and grossly
++      negligent acts) or agreed to in writing, shall any Contributor be
++      liable to You for damages, including any direct, indirect, special,
++      incidental, or consequential damages of any character arising as a
++      result of this License or out of the use or inability to use the
++      Work (including but not limited to damages for loss of goodwill,
++      work stoppage, computer failure or malfunction, or any and all
++      other commercial damages or losses), even if such Contributor
++      has been advised of the possibility of such damages.
++
++   9. Accepting Warranty or Additional Liability. While redistributing
++      the Work or Derivative Works thereof, You may choose to offer,
++      and charge a fee for, acceptance of support, warranty, indemnity,
++      or other liability obligations and/or rights consistent with this
++      License. However, in accepting such obligations, You may act only
++      on Your own behalf and on Your sole responsibility, not on behalf
++      of any other Contributor, and only if You agree to indemnify,
++      defend, and hold each Contributor harmless for any liability
++      incurred by, or claims asserted against, such Contributor by reason
++      of your accepting any such warranty or additional liability.
++
++   END OF TERMS AND CONDITIONS
++
++   APPENDIX: How to apply the Apache License to your work.
++
++      To apply the Apache License to your work, attach the following
++      boilerplate notice, with the fields enclosed by brackets "[]"
++      replaced with your own identifying information. (Don't include
++      the brackets!)  The text should be enclosed in the appropriate
++      comment syntax for the file format. We also recommend that a
++      file or class name and description of purpose be included on the
++      same "printed page" as the copyright notice for easier
++      identification within third-party archives.
++
++   Copyright 2026 Alibaba Cloud
++
++   Licensed under the Apache License, Version 2.0 (the "License");
++   you may not use this file except in compliance with the License.
++   You may obtain a copy of the License at
++
++       http://www.apache.org/licenses/LICENSE-2.0
++
++   Unless required by applicable law or agreed to in writing, software
++   distributed under the License is distributed on an "AS IS" BASIS,
++   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++   See the License for the specific language governing permissions and
++   limitations under the License.
+\ No newline at end of file
+diff --git a/python/freetoken/third_party/qwen4/__init__.py b/python/freetoken/third_party/qwen4/__init__.py
+new file mode 100644
+index 0000000..333e35e
+--- /dev/null
++++ b/python/freetoken/third_party/qwen4/__init__.py
+@@ -0,0 +1,4 @@
++"""Qwen/Qwen4-35B-A3B, revision c06f0c19d9411aba77f8d5948f69ae825c7161cb.
++
++encoding_qwen4.py is the unmodified Apache-2.0 publisher reference.
++"""
+diff --git a/python/freetoken/third_party/qwen4/encoding_qwen4.py b/python/freetoken/third_party/qwen4/encoding_qwen4.py
+new file mode 100644
+index 0000000..7a52888
+--- /dev/null
++++ b/python/freetoken/third_party/qwen4/encoding_qwen4.py
+@@ -0,0 +1,814 @@
++"""Qwen4 chat protocol encoder.
++
++Input  : OpenAI-compatible messages (+ optional ``tools``).
++Output : an ordered list of ``EncodeSegment`` -- each a chunk of text tagged
++         with ``allow_special``. Concatenating the segment
++         texts yields the string; tokenizing each segment
++         with its own ``allow_special`` flag yields the training token ids with
++         exact control-token control.
++
++Why segments instead of a flat string + ``allowed_special="all"``?
++    Only protocol delimiters use ``allow_special=True``; data cannot inject
++    control tokens.
++
++The module has no hard dependency on the tokenizer: segment construction is
++pure Python. Tokenization is done lazily through any object exposing
++``tokenize_segment(text, allow_special=bool)`` (see
++``tokenization_qwen4.Qwen4Tokenizer``).
++"""
++
++from __future__ import annotations
++
++import copy
++import json
++import re
++from collections.abc import Iterable
++from dataclasses import dataclass
++from typing import Any, ClassVar, Literal, Protocol, TypeAlias, runtime_checkable
++
++# PUBLIC API (stable).
++#
++#   Construct:
++#     enc = Qwen4ChatEncoder(tokenizer)
++#
++#   Encode (OpenAI-compatible messages + tools -> ...):
++#     enc.encode(msgs, tools, *, add_generation_prompt=False)
++#                                          -> list[EncodeSegment]   # the IR
++#     enc.render_tokens(msgs, tools, **opts)             -> list[int] # for inference
++#     enc.render_tokens_and_labels(msgs, tools, **opts)  -> (ids, labels)  # for training
++#     enc.render_string(msgs, tools, **opts)             -> str  # for debug
++#
++#   From the IR (when you already hold segments, e.g. after inspection):
++#     enc.to_tokens(segments)             -> list[int]
++#     enc.to_tokens_and_labels(segments)  -> (ids, labels)
++#
++#   Parse an assistant body:
++#     parse_assistant_response_ids(token_ids, tokenizer)
++#         -> {reasoning_content, content, tool_calls}
++#
++#   Labels use IGNORE_INDEX on non-trainable (context) tokens.
++#   The tokenizer is any object satisfying `TokenizerProtocol`.
++
++__all__ = [
++    "IGNORE_INDEX",
++    "EncodeSegment",
++    "Qwen4ChatEncoder",
++    "TokenizerProtocol",
++    "parse_assistant_response_ids",
++]
++
++# canonical control-token strings
++IM_START = "<|im_start|>"
++IM_END = "<|im_end|>"
++TOOL_CALL_O, TOOL_CALL_C = "<tool_call>", "</tool_call>"
++TOOL_RESP_O, TOOL_RESP_C = "<tool_response>", "</tool_response>"  # no longer in use
++THINK_O, THINK_C = "<think>", "</think>"
++# vision / audio delimiters
++VISION_START, VISION_END, IMAGE_PAD, VIDEO_PAD = (
++    "<|vision_start|>",
++    "<|vision_end|>",
++    "<|image_pad|>",
++    "<|video_pad|>",
++)
++AUDIO_START, AUDIO_END, AUDIO_PAD = "<|audio_start|>", "<|audio_end|>", "<|audio_pad|>"
++IGNORE_INDEX = -100  # this is used in pytorch by default
++
++
++@runtime_checkable
++class TokenizerProtocol(Protocol):
++    """Contract the encoder needs from a tokenizer.
++
++    `allow_special=True`  -> recognize special-token strings (scaffolding).
++    `allow_special=False` -> encode ordinarily; special-looking substrings stay
++                             plain bytes and are never treated as control tokens.
++    (`tokenization_qwen4.Qwen4Tokenizer` satisfies this.)
++    """
++
++    def tokenize_segment(
++        self, text: str, *, allow_special: bool = False
++    ) -> list[int]: ...
++
++    def decode(self, token_ids: int | list[int], **kwargs) -> str: ...
++
++
++ReasoningEffortType: TypeAlias = (
++    Literal["xhigh", "high", "low", "off"] | None
++)  # allowd reasoning effort values
++
++
++@dataclass
++class EncodeSegment:
++    """One contiguous chunk of the rendered conversation.
++
++    text         : the raw string.
++    allow_special: recognize control tokens; False for data.
++    trainable    : whether these tokens contribute to the training loss.
++    tag          : provenance label, for debugging / visualization.
++    """
++
++    text: str
++    allow_special: bool
++    trainable: bool = False
++    tag: str = ""
++
++    def __repr__(self) -> str:
++        flag = "S" if self.allow_special else "."
++        tr = "T" if self.trainable else "."
++        return f"Seg[{flag}{tr} {self.tag}]{self.text!r}"
++
++
++class Qwen4ChatEncoder:
++    DEFAULT_TOOL_SYSTEM = ""  # default empty message
++    SUPPORTED_ROLES = ("system", "user", "assistant", "tool")
++    SUPPORTED_REASONING_EFFORTS = ("xhigh", "high", "low", "off")
++    REASONING_INSTRUCTIONS: ClassVar[dict[ReasoningEffortType, str]] = {
++        effort_level: f"Reasoning effort is set to {effort_level}."
++        for effort_level in SUPPORTED_REASONING_EFFORTS
++    }
++    # (enable_thinking, reasoning_effort) -> effective_reasoning_effort
++    THINKING_MAPPING: ClassVar[
++        dict[
++            tuple[bool | None, ReasoningEffortType],
++            ReasoningEffortType | None,
++        ]
++    ] = {
++        (None, None): "high",
++        (None, "off"): "off",
++        (None, "low"): "low",
++        (None, "high"): "high",
++        (None, "xhigh"): "xhigh",
++        (False, None): "off",
++        (False, "off"): "off",
++        (False, "low"): None,
++        (False, "high"): None,
++        (False, "xhigh"): None,
++        (True, None): "high",
++        (True, "off"): None,
++        (True, "low"): "low",
++        (True, "high"): "high",
++        (True, "xhigh"): "xhigh",
++    }
++
++    def __init__(
++        self,
++        tokenizer: TokenizerProtocol,
++    ):
++        """
++        tokenizer: object with ``tokenize_segment(text, allow_special=bool)``.
++
++        Assistant bodies (including tool calls) and closing ``<|im_end|>``
++        are trainable, except for prefilled think tags; all other segments are masked.
++        """
++        self.tok = tokenizer
++        self.strict_arguments = (
++            True  # raise on un-parseable tool arguments instead of silently degrading
++        )
++        self.reorder_tool_results = (
++            True  # reorder tool response to match tool call ids if tool call ids exist
++        )
++
++    @classmethod
++    def normalize_thinking_controls(
++        cls,
++        enable_thinking: bool | None = None,
++        reasoning_effort: ReasoningEffortType = "high",
++    ) -> ReasoningEffortType:
++        """Validate and normalize the thinking control values."""
++        if enable_thinking is not None and not isinstance(enable_thinking, bool):
++            raise ValueError(
++                f"unsupported enable_thinking value: {enable_thinking!r}, expected True, False, or None"
++            )
++
++        if (
++            reasoning_effort is not None
++            and reasoning_effort not in cls.SUPPORTED_REASONING_EFFORTS
++        ):
++            raise ValueError(
++                f"unsupported reasoning_effort value: {reasoning_effort!r}, expected one of {cls.SUPPORTED_REASONING_EFFORTS}"
++            )
++
++        effective_reasoning_effort = cls.THINKING_MAPPING.get(
++            (enable_thinking, reasoning_effort), None
++        )
++        if effective_reasoning_effort is None:
++            raise ValueError(
++                f"conflict thinking settings: {enable_thinking=} {reasoning_effort=} "
++            )
++        return effective_reasoning_effort
++
++    def normalize_messages(
++        self,
++        messages: list[dict],
++        *,
++        preserve_thinking: bool | None = True,
++    ) -> list[dict]:
++        """Return the message view shared by rendering and media extraction.
++
++        Apply reasoning/role normalization, then align tool results. The input
++        is not mutated; nested content may be shared. Prompt-only system instructions
++        and generation prefixes are not added.
++        """
++        if preserve_thinking is not None and not isinstance(preserve_thinking, bool):
++            raise ValueError(
++                f"unsupported preserve_thinking value: {preserve_thinking!r}, expected True, False, or None"
++            )
++
++        if preserve_thinking is None:
++            preserve_thinking = True
++
++        msgs = copy.deepcopy(messages)
++
++        for m in msgs:
++            # `developer` role is rendered as a system turn
++            if m.get("role") == "developer":
++                m["role"] = "system"
++
++            if m["role"] not in self.SUPPORTED_ROLES:
++                raise ValueError(
++                    f"unsupported message role: {m['role']!r}, expected {self.SUPPORTED_ROLES}"
++                )
++
++            # reasoning content could be passed as `reasoning`
++            if "reasoning_content" not in m and "reasoning" in m:
++                m["reasoning_content"] = m["reasoning"]
++                del m["reasoning"]
++
++        if not preserve_thinking:
++            # A tool or system message does not begin a new user task. With no user turn,
++            # retain all reasoning rather than guessing a history boundary.
++            last_user = next(
++                (
++                    i
++                    for i in range(len(msgs) - 1, -1, -1)
++                    if msgs[i].get("role") == "user"
++                ),
++                -1,
++            )
++            for i, m in enumerate(msgs):
++                if i < last_user and m.get("role") == "assistant":
++                    m["reasoning_content"] = []
++
++        if self.reorder_tool_results:
++            msgs = self._reorder_tool_results(msgs)
++        return msgs
++
++    def encode(
++        self,
++        messages: list[dict],
++        tools: list[dict] | None = None,
++        *,
++        add_generation_prompt: bool = False,
++        enable_thinking: bool | None = None,
++        reasoning_effort: ReasoningEffortType = None,
++        preserve_thinking: bool | None = True,
++    ) -> list[EncodeSegment]:
++        """Build the segment list for a whole conversation."""
++
++        reasoning_effort = self.normalize_thinking_controls(
++            enable_thinking, reasoning_effort
++        )
++        msgs = self.normalize_messages(messages, preserve_thinking=preserve_thinking)
++
++        segs: list[EncodeSegment] = []
++        tools_norm = self._normalize_tools(tools)
++
++        # reasoning effort instructions in system messages
++        effort_instructions = self.REASONING_INSTRUCTIONS.get(reasoning_effort)
++        if effort_instructions is not None:
++            msgs.insert(0, {"role": "system", "content": effort_instructions})
++
++        # decide where tools go, synthesising a leading system turn if needed.
++        tools_target = None
++        if tools_norm:
++            if msgs and msgs[0].get("role") == "system":
++                tools_target = 0
++            else:
++                msgs.insert(0, {"role": "system", "content": self.DEFAULT_TOOL_SYSTEM})
++                tools_target = 0
++
++        for i, m in enumerate(msgs):
++            role = m.get("role")
++            if role == "system":
++                self._render_system(
++                    segs,
++                    m,
++                    tools_norm if i == tools_target else None,
++                )
++            elif role == "user":
++                self._render_user(segs, m)
++            elif role == "assistant":
++                self._render_assistant(segs, m, thinking_off=reasoning_effort == "off")
++            elif role == "tool":
++                self._render_tool(segs, m)
++            else:
++                # this is already checked in normalize_messages; kept here since no harm
++                raise ValueError(
++                    f"unsupported message role: {role!r}, expected {self.SUPPORTED_ROLES}"
++                )
++
++        if add_generation_prompt:
++            self._sp(segs, f"{IM_START}assistant\n", "gen", trainable=False)
++            # Adaptive mode: the next token may be </think> (no reasoning) or
++            # ordinary reasoning content. With thinking off (reasoning_effort ==
++            # "off"), pre-fill the empty think block. There is deliberately no
++            # padding newline.
++            self._sp(segs, THINK_O, "gen", trainable=False)
++            if reasoning_effort == "off":
++                self._sp(segs, THINK_C, "gen", trainable=False)
++        return segs
++
++    def render_string(self, messages, tools=None, **kw) -> str:
++        """messages -> rendered string"""
++        return "".join(s.text for s in self.encode(messages, tools, **kw))
++
++    def to_tokens(self, segments: list[EncodeSegment]) -> list[int]:
++        """segments -> token ids"""
++        ids: list[int] = []
++        for s in segments:
++            ids.extend(self.tok.tokenize_segment(s.text, allow_special=s.allow_special))
++        return ids
++
++    def to_tokens_and_labels(
++        self, segments: list[EncodeSegment]
++    ) -> tuple[list[int], list[int]]:
++        """segments -> (token ids, label token ids) with IGNORE_INDEX on non-trainable tokens"""
++        ids: list[int] = []
++        labels: list[int] = []
++        for s in segments:
++            toks = self.tok.tokenize_segment(s.text, allow_special=s.allow_special)
++            ids.extend(toks)
++            labels.extend(toks if s.trainable else [IGNORE_INDEX] * len(toks))
++        return ids, labels
++
++    def render_tokens(self, messages, tools=None, **kw) -> list[int]:
++        """messages -> token ids"""
++        return self.to_tokens(self.encode(messages, tools, **kw))
++
++    def render_tokens_and_labels(
++        self, messages, tools=None, **kw
++    ) -> tuple[list[int], list[int]]:
++        """messages -> (token ids, label token ids) with IGNORE_INDEX on non-trainable tokens"""
++        return self.to_tokens_and_labels(self.encode(messages, tools, **kw))
++
++    def _sp(self, segs, text, tag, trainable=False):
++        """scaffolding (special tokens recognized)."""
++        if not text:
++            return
++        segs.append(
++            EncodeSegment(text, allow_special=True, trainable=trainable, tag=tag)
++        )
++
++    def _dt(self, segs, text, tag, trainable=False):
++        """data (special tokens NOT recognized -> anti-injection)."""
++        if not text:
++            return
++        segs.append(
++            EncodeSegment(text, allow_special=False, trainable=trainable, tag=tag)
++        )
++
++    def _render_system(self, segs, m, tools_norm):
++        self._sp(segs, f"{IM_START}system\n", "sys/role")
++        content = m.get("content")
++        content_segs: list[EncodeSegment] = []
++        self._render_content(content_segs, content, "sys/content", trainable=False)
++        segs.extend(content_segs)
++        if tools_norm:
++            # Zero-text cache anchors must not introduce a separator.
++            if any(s.text for s in content_segs):
++                self._sp(segs, "\n\n", "sys/sep")
++            self._render_tools_block(segs, tools_norm)
++        self._sp(segs, f"{IM_END}\n", "sys/role")
++
++    def _render_user(self, segs, m):
++        self._sp(segs, f"{IM_START}user\n", "user/role")
++        self._render_content(segs, m.get("content"), "user/content", trainable=False)
++        self._sp(segs, f"{IM_END}\n", "user/role")
++
++    def _render_tool(self, segs, m):
++        self._sp(segs, f"{IM_START}tool\n", "tool/role")
++        self._render_content(segs, m.get("content"), "tool/content", trainable=False)
++        # Association IDs and legacy <tool_response> wrappers are not rendered.
++        self._sp(segs, f"\n{IM_END}\n", "tool/role")
++
++    def _render_assistant(self, segs, m, *, thinking_off=False):
++        self._sp(segs, f"{IM_START}assistant\n", "asst/role", trainable=False)
++        content = m.get("content")
++        reasoning = m.get("reasoning_content")
++        tool_calls = m.get("tool_calls") or []
++
++        # render the content block (text and/or images) into its own segment list
++        content_block: list[EncodeSegment] = []
++        self._render_content(content_block, content, "asst/content", trainable=True)
++
++        # Canonicalize only the outer data-text boundaries of the content field,
++        # stopping at the first media/control segment. Generation-time trailing
++        # or leading whitespace on a historical turn would otherwise re-encode to
++        # a different token run and drift the prefix the cache keyed on.
++        # Internal whitespace, media and tool arguments are untouched. Emptied
++        # segments are kept: there may be cache boundary/breakpoint flags which still
++        # describe real content-part boundaries at the trimmed offsets.
++        for segment in content_block:
++            if not segment.text:
++                continue
++            if segment.allow_special:
++                break
++            segment.text = segment.text.lstrip()
++            if segment.text:
++                break
++        for segment in reversed(content_block):
++            if not segment.text:
++                continue
++            if segment.allow_special:
++                break
++            segment.text = segment.text.rstrip()
++            if segment.text:
++                break
++
++        # Every historical assistant turn has exactly one tight think block.
++        # Empty reasoning is ``<think></think>``. Normalize the reasoning's outer
++        # whitespace just as for content, so the think block is stable across
++        # re-encodes of the same history.
++        reasoning_text = self._reasoning_to_text(reasoning).strip()
++        # Match compat's generation region: prefilled think tags carry no loss.
++        self._sp(segs, THINK_O, "asst/think", trainable=False)
++        self._dt(
++            segs,
++            reasoning_text,
++            "asst/think",
++            trainable=True,
++        )
++        self._sp(
++            segs, THINK_C, "asst/think",
++            trainable=not (thinking_off and not reasoning_text),
++        )
++
++        # Append calls directly after the normalized content. Internal content
++        # whitespace and tool-argument values remain unchanged.
++        if content_block:
++            segs.extend(content_block)
++        for tc in tool_calls:
++            segs.extend(self._tool_call_segments(tc, trainable=True))
++
++        self._sp(segs, IM_END, "asst/role", trainable=True)
++        self._sp(segs, "\n", "asst/role", trainable=False)
++
++    def _tool_call_segments(self, tc: dict, *, trainable: bool) -> list[EncodeSegment]:
++        name, arguments = self._tc_fields(tc)
++        pairs = self._normalize_arguments(arguments)
++        # TOOL_CALL_O / TOOL_CALL_C are real control tokens and therefore hard
++        # tokenizer boundaries. Everything between them is ordinary XML-ish text.
++        # Keep that whole body in one data segment so its token IDs are exactly
++        # those obtained by continuously tokenizing the rendered text. Splitting
++        # ``<function=``, ``name`` and ``>`` into separate data segments creates
++        # impossible-to-reproduce BPE boundaries, e.g. ``=`` + ``bash`` instead
++        # of ``=b`` + ``ash`` for ``<function=bash>``.
++        # Tool call content is ordinary data without protocol-level anti-injection.
++        body = ["<function=", name, ">\n"]
++        for k, v in pairs:
++            body.extend(
++                (
++                    "<parameter=",
++                    self._as_text(k),
++                    ">\n",
++                    self._as_text(v),
++                    "\n</parameter>\n",
++                )
++            )
++        body.append("</function>\n")
++        return [
++            EncodeSegment(f"{TOOL_CALL_O}\n", True, trainable, "tc/open"),
++            EncodeSegment("".join(body), False, trainable, "tc/body"),
++            EncodeSegment(TOOL_CALL_C, True, trainable, "tc/close"),
++        ]
++
++    @staticmethod
++    def _tool_call_id_index(tool_calls: Any) -> dict[str, tuple[int, Any]]:
++        """Map opaque call ids to rendered position and function name.
++
++        Every list entry advances the 1-based position, malformed/id-less
++        entries are skipped, and duplicate ids retain their first occurrence.
++        """
++        index: dict[str, tuple[int, Any]] = {}
++        if not isinstance(tool_calls, list):
++            return index
++        for position, tool_call in enumerate(tool_calls, start=1):
++            if not isinstance(tool_call, dict):
++                continue
++            call_id = tool_call.get("id")
++            if call_id is None:
++                continue
++            key = str(call_id)
++            if key in index:
++                continue
++            function = tool_call.get("function")
++            name = (
++                function.get("name")
++                if isinstance(function, dict)
++                else tool_call.get("name")
++            )
++            index[key] = (position, name)
++        return index
++
++    def _reorder_tool_results(self, messages: list[dict]) -> list[dict]:
++        """Reorder each run of consecutive ``tool`` messages to match the
++        preceding assistant's ``tool_calls`` order, matched by
++        ``tool_call_id == tool_calls[].id`` (explicit tool_call_id association).
++        Side-effect free; a run that can't be fully
++        matched (missing/unknown ids) is left untouched; idempotent.
++        """
++        out: list[dict] = []
++        id_index: dict[str, tuple[int, Any]] = {}
++        i, n = 0, len(messages)
++        while i < n:
++            m = messages[i]
++            role = m.get("role")
++            if role == "assistant":
++                id_index = self._tool_call_id_index(m.get("tool_calls"))
++                out.append(m)
++                i += 1
++                continue
++            if role != "tool":
++                out.append(m)
++                i += 1
++                continue
++            run, off, unresolved = [], 0, False
++            while i < n and messages[i].get("role") == "tool":
++                tm = messages[i]
++                cid = tm.get("tool_call_id", tm.get("id"))
++                matched = id_index.get(str(cid)) if cid is not None else None
++                if matched is None:
++                    unresolved = True
++                    run.append((None, off, tm, None))
++                else:
++                    pos, name = matched
++                    run.append((pos, off, tm, name))
++                off += 1
++                i += 1
++            if unresolved:
++                out.extend(t[2] for t in run)
++            else:
++                run.sort(key=lambda t: (t[0], t[1]))
++                for _, _, tool_message, name in run:
++                    # The matched call is authoritative. These metadata fields
++                    # are useful to callers but are not rendered by
++                    # _render_tool.
++                    resolved = dict(tool_message)
++                    if name is not None:
++                        resolved["tool"] = name
++                        if "name" in resolved:
++                            resolved["name"] = name
++                    out.append(resolved)
++        return out
++
++    @staticmethod
++    def _tc_fields(tc: dict) -> tuple[str, Any]:
++        if "function" in tc and isinstance(tc["function"], dict):
++            fn = tc["function"]
++            return fn.get("name", ""), fn.get("arguments")
++        return tc.get("name", ""), tc.get("arguments")
++
++    def _normalize_arguments(self, arguments: Any) -> list[tuple[str, Any]]:
++        """Normalize arguments -> ordered list of (key, value).
++
++        Accepts:
++        - JSON string: OpenAI-compatibile
++        - dict: Hugging Face transformers
++        - list-of-dict (each dict's items expanded in order; duplicate / ordered keys preserved).
++        """
++        if arguments is None:
++            return []
++        if isinstance(arguments, str):
++            s = arguments.strip()
++            if s == "":
++                return []
++            try:
++                arguments = json.loads(s)
++            except json.JSONDecodeError:
++                if self.strict_arguments:
++                    raise ValueError(f"tool arguments not valid JSON: {arguments!r}")
++                return [("", arguments)]
++        if isinstance(arguments, dict):
++            return list(arguments.items())
++        if isinstance(arguments, list):
++            pairs: list[tuple[str, Any]] = []
++            for item in arguments:
++                if isinstance(item, dict):
++                    pairs.extend(item.items())
++                else:
++                    if self.strict_arguments:
++                        raise ValueError(
++                            f"list argument element must be dict, got {item!r}"
++                        )
++            return pairs
++        if self.strict_arguments:
++            raise ValueError(f"unsupported arguments type: {type(arguments)}")
++        return [("", arguments)]
++
++    @staticmethod
++    def _as_text(v: Any) -> str:
++        if isinstance(v, str):
++            return v
++        return json.dumps(v, ensure_ascii=False)
++
++    @classmethod
++    def _reasoning_to_text(cls, reasoning: Any) -> str:
++        """Collapse ``reasoning_content`` to the inner text of the think block.
++
++        Accepts a str (used verbatim) or a list of parts. The think block is
++        plain text, so only text parts carry meaning; a text part's ``text`` is
++        concatenated, and any other part is stringified defensively as data
++        (same fallback as ``_render_content``). ``None`` -> "" (empty think).
++        Both ``"foo"`` and ``[{"type": "text", "text": "foo"}]`` yield ``"foo"``,
++        so str and parts forms render to identical tokens.
++        """
++        if reasoning is None:
++            return ""
++        if isinstance(reasoning, str):
++            return reasoning
++        if isinstance(reasoning, list):
++            out: list[str] = []
++            for part in reasoning:
++                if isinstance(part, str):
++                    out.append(part)
++                elif isinstance(part, dict) and part.get("type") in (None, "text"):
++                    out.append(part.get("text", ""))
++                else:
++                    out.append(cls._as_text(part))
++            return "".join(out)
++        return cls._as_text(reasoning)
++
++    def _render_tools_block(self, segs, tools_norm: list[dict]):
++        self._sp(
++            segs,
++            "# Tools\n\n"
++            "You may call one or more functions to assist with the user query.\n\n"
++            "You are provided with function signatures within <tools></tools> XML tags:\n"
++            "<tools>\n",
++            "tools/prose",
++        )
++        for t in tools_norm:
++            self._dt(segs, json.dumps(t, ensure_ascii=False), "tools/schema")
++            self._sp(segs, "\n", "tools/sep")
++        self._sp(
++            segs,
++            "</tools>\n\nIf you choose to call a function, use exactly this format:\n",
++            "tools/prose2",
++        )
++        # Only <tool_call> has dedicated boundary tokens. Dynamic function and
++        # parameter names intentionally follow Qwen's plaintext XML-ish form.
++        self._sp(segs, f"{TOOL_CALL_O}\n", "tools/ex")
++        self._dt(
++            segs,
++            "<function={function-name}>\n"
++            "<parameter={parameter-name}>\n"
++            "{parameter-value}\n"
++            "</parameter>\n"
++            "</function>\n",
++            "tools/ex",
++        )
++        self._sp(segs, TOOL_CALL_C, "tools/ex")
++
++    @staticmethod
++    def _normalize_tools(tools) -> list[dict]:
++        if not tools:
++            return []
++        out = []
++        for t in tools:
++            if isinstance(t, dict) and t.get("type") == "function" and "function" in t:
++                out.append(t)
++            elif isinstance(t, dict) and "function" in t:
++                out.append({"type": "function", "function": t["function"]})
++            elif isinstance(t, dict):  # bare function schema
++                out.append({"type": "function", "function": t})
++            else:
++                raise ValueError(f"unsupported tool spec: {t!r}")
++        return out
++
++    # ---- content (text + multimodal passthrough) -------------------------
++    def _render_content(self, segs, content, tag, *, trainable):
++        if content is None:
++            return
++        if isinstance(content, str):
++            self._dt(segs, content, tag, trainable=trainable)
++            return
++        if isinstance(content, list):
++            for part in content:
++                if isinstance(part, str):
++                    self._dt(segs, part, tag, trainable=trainable)
++                    continue
++                ptype = part.get("type")
++                if ptype == "text":
++                    self._dt(segs, part.get("text", ""), tag, trainable=trainable)
++                elif ptype in ("image", "image_url"):
++                    self._sp(
++                        segs, f"{VISION_START}{IMAGE_PAD}{VISION_END}", f"{tag}/image"
++                    )
++                elif ptype in ("video", "video_url"):
++                    self._sp(
++                        segs, f"{VISION_START}{VIDEO_PAD}{VISION_END}", f"{tag}/video"
++                    )
++                elif ptype in ("audio", "audio_url"):
++                    self._sp(
++                        segs, f"{AUDIO_START}{AUDIO_PAD}{AUDIO_END}", f"{tag}/audio"
++                    )
++                else:  # unknown part -> stringify defensively as data
++                    raise ValueError(f"unsupported content part type: {ptype!r}")
++            return
++        self._dt(segs, self._as_text(content), tag, trainable=trainable)
++
++
++_TOOLCALL_RE = re.compile(
++    rf"{re.escape(TOOL_CALL_O)}\r?\n<function=(?P<name>.*?)>\r?\n"
++    rf"(?P<body>.*?)</function>\r?\n{re.escape(TOOL_CALL_C)}",
++    re.DOTALL,
++)
++_PARAMETER_RE = re.compile(
++    r"(?:^|\r?\n)<parameter=(?P<key>.*?)>\r?\n"
++    r"(?P<value>.*?)\r?\n</parameter>",
++    re.DOTALL,
++)
++
++
++def _parse_parameters(body: str) -> dict:
++    args: dict = {}
++    for parameter in _PARAMETER_RE.finditer(body):
++        key, value = parameter.group("key"), parameter.group("value")
++        try:
++            args[key] = json.loads(value)
++        except (json.JSONDecodeError, ValueError):
++            args[key] = value
++    return args
++
++
++def parse_assistant_response_ids(
++    token_ids: Iterable[int], tokenizer: TokenizerProtocol
++) -> dict:
++    """Parse original body IDs, including think prefill, without a ChatML header.
++
++    Boundaries are control token IDs; incomplete think/tool blocks raise ValueError.
++    Returns :func:`parse_assistant_response` fields. Requires ``tokenize_segment``
++    and lossless ``decode``; never re-encode text. Terminal ``<|im_end|>`` is optional.
++    """
++    controls: dict[str, int] = {}
++    for tag in (THINK_O, THINK_C, TOOL_CALL_O, TOOL_CALL_C, IM_END):
++        encoded = tokenizer.tokenize_segment(tag, allow_special=True)
++        if len(encoded) != 1:
++            raise ValueError(f"{tag!r} must encode to one control token ID")
++        controls[tag] = encoded[0]
++    if len(set(controls.values())) != len(controls):
++        raise ValueError("protocol control token IDs must be distinct")
++
++    ids = list(token_ids)
++    if controls[IM_END] in ids:
++        ids = ids[: ids.index(controls[IM_END])]
++
++    def decode(start: int, end: int) -> str:
++        return tokenizer.decode(ids[start:end])
++
++    def close_after(tag: str, start: int) -> int:
++        try:
++            return ids.index(controls[tag], start)
++        except ValueError:
++            raise ValueError(
++                f"incomplete assistant block: missing {tag} control ID"
++            ) from None
++
++    reasoning = None
++    start = 0
++    if ids and ids[0] == controls[THINK_O]:
++        close = close_after(THINK_C, 1)
++        reasoning = decode(1, close)
++        start = close + 1
++
++    first = next(
++        (i for i in range(start, len(ids)) if ids[i] == controls[TOOL_CALL_O]), len(ids)
++    )
++    prefix = decode(start, first)
++    result = {
++        "reasoning_content": reasoning,
++        "content": prefix or None,
++        "tool_calls": [],
++    }
++    if first == len(ids):
++        return result
++
++    pos = first
++    while pos < len(ids):
++        close = close_after(TOOL_CALL_C, pos + 1)
++        # IDs delimit the call; the inner function/parameter markup is XML-ish.
++        match = _TOOLCALL_RE.fullmatch(
++            TOOL_CALL_O + decode(pos + 1, close) + TOOL_CALL_C
++        )
++        if match is None:
++            raise ValueError("invalid tool-call function/parameter markup")
++        result["tool_calls"].append(
++            {
++                "name": match.group("name"),
++                "arguments": _parse_parameters(match.group("body")),
++            }
++        )
++        pos = next(
++            (i for i in range(close + 1, len(ids)) if ids[i] == controls[TOOL_CALL_O]),
++            len(ids),
++        )
++    return result
+diff --git a/python/freetoken/tokenizer/qwen4.py b/python/freetoken/tokenizer/qwen4.py
+new file mode 100644
+index 0000000..e969f3b
+--- /dev/null
++++ b/python/freetoken/tokenizer/qwen4.py
+@@ -0,0 +1,22 @@
++"""Use the checkpoint's segment boundaries and distinguish chat syntax from literal text."""
++
++from copy import deepcopy
++
++from freetoken.third_party.qwen4.encoding_qwen4 import Qwen4ChatEncoder
++
++
++class _SegmentTokenizer:
++    def __init__(self, tokenizer):
++        self.control = tokenizer.backend_tokenizer
++        # Each backend keeps its own special-token setting, including during concurrent counts.
++        self.literal = deepcopy(self.control)
++        self.literal.encode_special_tokens = True
++
++    def tokenize_segment(self, text, *, allow_special=False):
++        backend = self.control if allow_special else self.literal
++        return backend.encode(text, add_special_tokens=False).ids
++
++
++def attach_qwen4_encoder(tokenizer):
++    tokenizer.qwen4_chat_encoder = Qwen4ChatEncoder(_SegmentTokenizer(tokenizer))
++    return tokenizer
+diff --git a/python/freetoken/tokenizer/tokenize.py b/python/freetoken/tokenizer/tokenize.py
+index 9a16efb..3ecb4a1 100644
+--- a/python/freetoken/tokenizer/tokenize.py
++++ b/python/freetoken/tokenizer/tokenize.py
+@@ -1,3 +1,4 @@
++# Modified for the Qwen4 FreeToken port on December 3, 2026.
+ from __future__ import annotations
+ 
+ import importlib.util
+@@ -68,18 +69,18 @@ class TokenizeManager:
+         results: List[UserMsg] = []
+         # TODO: batch tokenization
+         for msg in msgs:
+-            prompt = self.render_prompt(msg)
+-            # A jinja chat template owns every special token (HF's apply_chat_template
+-            # tokenizes with add_special_tokens=False for the same reason): tokenizers
+-            # that auto-add bos (muse-glimmer's, llama's) would otherwise double it --
+-            # the template already rendered one. Raw-string prompts and the dsv4
+-            # encoder path keep the default.
+-            templated = isinstance(msg.text, list) and self._dsv4_encoder is None
+-            input_ids: torch.Tensor = (  # type: ignore
+-                self.tokenizer.encode(
++            encoder = getattr(self.tokenizer, "qwen4_chat_encoder", None)
++            if encoder is not None and isinstance(msg.text, list):
++                messages, kwargs = self._prepare_chat(msg)
++                ids = encoder.render_tokens(messages, msg.tools, **self._qwen4_options(kwargs))
++                input_ids = torch.tensor(ids, dtype=torch.int32)
++            else:
++                prompt = self.render_prompt(msg)
++                # A Jinja template owns the BOS/EOS tokens it renders.
++                templated = isinstance(msg.text, list) and self._dsv4_encoder is None
++                input_ids = self.tokenizer.encode(
+                     prompt, return_tensors="pt", add_special_tokens=not templated
+                 )
+-            )
+             input_ids = input_ids.view(-1).to(torch.int32)
+             if msg.images:
+                 if self.mm_processor is None:
+@@ -108,6 +109,10 @@ class TokenizeManager:
+         validation, count_tokens) must quantize identically."""
+         if not isinstance(msg.text, list):
+             return msg.text
++        messages, kwargs = self._prepare_chat(msg)
++        return self._render(messages, msg.tools, kwargs, images=msg.images)
++
++    def _prepare_chat(self, msg):
+         kwargs = self._sanitize_effort(msg.chat_template_kwargs or {})
+         if kwargs.get("enable_thinking") is False:
+             kwargs = thinking_off_kwargs(kwargs, self.thinking_profile())
+@@ -120,7 +125,12 @@ class TokenizeManager:
+                 if mode == "auto":
+                     mode = self.inline_system_mode(msg.tools, kwargs)
+                 messages = normalize_inline_system(messages, mode)
+-        return self._render(messages, msg.tools, kwargs, images=msg.images)
++        return messages, kwargs
++
++    @staticmethod
++    def _qwen4_options(kwargs):
++        keys = ("enable_thinking", "reasoning_effort", "preserve_thinking")
++        return {"add_generation_prompt": True, **{k: kwargs[k] for k in keys if k in kwargs}}
+ 
+     def inline_system_mode(self, tools: list[dict] | None, kwargs: dict[str, Any]) -> str:
+         key = json.dumps([tools, kwargs], sort_keys=True)
+@@ -144,6 +154,9 @@ class TokenizeManager:
+     ) -> str:
+         """Raw render, no effort sanitation — the probe needs unsupported values
+         to actually reach the template so rejection is observable."""
++        encoder = getattr(self.tokenizer, "qwen4_chat_encoder", None)
++        if encoder is not None:
++            return encoder.render_string(messages, tools, **self._qwen4_options(chat_template_kwargs))
+         if self._dsv4_encoder is not None:
+             return _apply_dsv4_chat_encoder(
+                 self._dsv4_encoder, messages, tools, chat_template_kwargs, images=images
+@@ -205,6 +218,8 @@ class TokenizeManager:
+         if "reasoning_effort" not in chat_template_kwargs:
+             return chat_template_kwargs
+         raw = chat_template_kwargs.get("reasoning_effort")
++        if raw == "off" and getattr(self.tokenizer, "qwen4_chat_encoder", None) is not None:
++            return chat_template_kwargs
+         mapped = quantize_effort(raw, self.effort_profile())
+         if mapped == raw:
+             return chat_template_kwargs
+diff --git a/python/freetoken/utils/hf.py b/python/freetoken/utils/hf.py
+index 1716596..e225a11 100644
+--- a/python/freetoken/utils/hf.py
++++ b/python/freetoken/utils/hf.py
+@@ -1,3 +1,4 @@
++# Modified for the Qwen4 FreeToken port on December 3, 2026.
+ import copy
+ import functools
+ import json
+@@ -35,6 +36,14 @@ def load_tokenizer(model_path: str) -> PreTrainedTokenizerBase:
+         from freetoken.models.gguf.tokenizer import load_gguf_tokenizer
+ 
+         return load_gguf_tokenizer(gguf_src)
++    from transformers.models.auto.tokenization_auto import get_tokenizer_config
++
++    if get_tokenizer_config(model_path).get("tokenizer_class") == "Qwen4Tokenizer":
++        from transformers import PreTrainedTokenizerFast
++        from freetoken.tokenizer.qwen4 import attach_qwen4_encoder
++
++        tokenizer = PreTrainedTokenizerFast.from_pretrained(model_path, subfolder="tokenizer-compat")
++        return attach_qwen4_encoder(tokenizer)
+     tokenizer = AutoTokenizer.from_pretrained(model_path)
+     # Some Mistral models store chat_template in a separate JSON file
+     if not getattr(tokenizer, "chat_template", None):
+@@ -326,4 +335,4 @@ def download_hf_weight(model_path: str) -> str:
+     except Exception as e:
+         raise ValueError(
+             f"Model path '{model_path}' is neither a local directory nor a valid model ID: {e}"
+-        )
+\ No newline at end of file
++        )
+diff --git a/tests/models/qwen4_exp/test_released_gguf.py b/tests/models/qwen4_exp/test_released_gguf.py
+new file mode 100644
+index 0000000..c3f754a
+--- /dev/null
++++ b/tests/models/qwen4_exp/test_released_gguf.py
+@@ -0,0 +1,82 @@
++import os
++
++import pytest
++import torch
++
++from freetoken.models.qwen4_exp.gguf import parse_gguf_config, to_gguf
++from freetoken.models.qwen4_exp.weight import _rename
++from freetoken.utils.hf import cached_load_hf_config
++
++
++@pytest.mark.parametrize(("module", "legacy", "merged"), [
++    ("linear_attn.in_proj_qkv", "attn_qkv", "attn_qkv_gate"),
++    ("linear_attn.in_proj_z", "attn_gate", "attn_qkv_gate"),
++    ("linear_attn.in_proj_b", "ssm_beta", "ssm_beta_alpha"),
++    ("linear_attn.in_proj_a", "ssm_alpha", "ssm_beta_alpha"),
++    ("attn_hyper_connection.input_mix_weight_down", "hc_attn_down", "hc_attn_down_inject"),
++    ("mlp_hyper_connection.block_inject_weight", "hc_ffn_inject", "hc_ffn_down_inject"),
++])
++def test_resolve_shared_input_projection(module, legacy, merged):
++    name = f"model.language_model.layers.0.{module}"
++    assert to_gguf(name, {f"blk.0.{legacy}.weight": 8}) == (f"blk.0.{legacy}",)
++    assert to_gguf(name, {f"blk.0.{merged}.weight": 8}) == (f"blk.0.{merged}",)
++
++
++def test_stacked_expert_banks_are_not_dense_weights():
++    for suffix in ("gate_up_proj", "down_proj", "0.gate_proj.weight"):
++        assert _rename(f"model.language_model.layers.0.mlp.experts.{suffix}") is None
++    assert _rename("model.language_model.layers.0.mlp.shared_expert.gate_proj.weight") is not None
++
++
++def test_nextn_hidden_norm_conventions():
++    from freetoken.layers import GemmaPlusOneRMSNorm
++    from freetoken.models.qwen4_exp.mtp import _hidden_norm
++
++    # The reference SGLang/vLLM graph normalizes one full residual vector;
++    # llama.cpp b12973 applies a separate statistic to each hidden-size stream.
++    assert isinstance(_hidden_norm(4, 2, 1e-6, "full"), GemmaPlusOneRMSNorm)
++    layer = _hidden_norm(4, 2, 1e-6, "per_stream")
++    x = torch.tensor([[1., 2., 3., 4., 10., 20., 30., 40.]])
++    layer.weight = torch.linspace(-0.1, 0.2, 8)
++    streams = x.reshape(1, 2, 4)
++    norm = streams * torch.rsqrt(streams.square().mean(-1, keepdim=True) + 1e-6)
++    torch.testing.assert_close(layer.forward(x), norm.reshape_as(x) * (1 + layer.weight))
++    with pytest.raises(ValueError, match="FREETOKEN_QWEN4_MTP_HIDDEN_RMS"):
++        _hidden_norm(4, 2, 1e-6, "unknown")
++
++
++@pytest.mark.needs_weights
++def test_released_nextn_projection_layout():
++    from freetoken.models.gguf.reader import gguf_tensor_index
++    from freetoken.models.gguf.tensors import matrix
++    from freetoken.models.qwen4_exp.gguf import iter_nextn_weights
++    from freetoken.models.qwen4_exp.mtp import Qwen4ExpMTPDraft, _nextn_block, draft_config
++
++    target = os.environ.get("FREETOKEN_QWEN4_MODEL", "")
++    path = os.environ.get("FREETOKEN_QWEN4_MTP_GGUF")
++    if not (target.endswith(".gguf") and path):
++        pytest.skip("set FREETOKEN_QWEN4_MTP_GGUF to the embedded model or standalone NextN head")
++    config = parse_gguf_config(cached_load_hf_config(target))
++    block = _nextn_block(path)
++    assert block == config.num_layers == 40
++    Qwen4ExpMTPDraft.check_source(path, target)
++    source = gguf_tensor_index(path)[f"blk.{block}.nextn.eh_proj.weight"]
++    weights = iter_nextn_weights(path, draft_config(config), block)
++    (e_key, e), (h_key, h) = next(weights), next(weights)
++    assert e_key.startswith("fc_embedding.") and h_key.startswith("fc_hidden.")
++    raw = matrix(source)
++    # Padding added for the runtime kernel follows the original output rows.
++    torch.testing.assert_close(torch.cat([e[:raw.shape[0]], h[:raw.shape[0]]], dim=1), raw)
++
++
++@pytest.mark.needs_weights
++def test_released_gguf_geometry():
++    path = os.environ.get("FREETOKEN_QWEN4_MODEL", "")
++    if not path.endswith(".gguf"):
++        pytest.skip("set FREETOKEN_QWEN4_MODEL to the released model GGUF")
++    config = parse_gguf_config(cached_load_hf_config(path))
++    assert (config.num_layers, config.num_experts, config.num_experts_per_tok) == (40, 256, 8)
++    args = config.qwen4_args
++    assert args.ple_layer_ids == (1,)
++    assert (args.ngram_vocab_size_base, args.make_ngram_vocab_size_divisible_by) == (10000000, 512)
++    assert (args.index_budget, args.index_ratio, args.ngram_boundary_token_id) == (2048, 4, 248044)
+diff --git a/tests/server/test_parser_auto_selection.py b/tests/server/test_parser_auto_selection.py
+index 0e86d63..a693973 100644
+--- a/tests/server/test_parser_auto_selection.py
++++ b/tests/server/test_parser_auto_selection.py
+@@ -1,3 +1,4 @@
++# Modified for the Qwen4 FreeToken port on December 3, 2026.
+ """`--tool-call-parser auto` / `--reasoning-parser auto`: architecture -> parser name.
+ 
+ Three tables are maintained independently -- the model registry, the substring cascade in
+@@ -96,6 +97,17 @@ def test_deepseek_v41_is_not_shadowed_by_the_v4_branch():
+     assert _inferred("DeepseekV4ForCausalLM")[0] == "deepseekv32"
+ 
+ 
++def test_qwen4_selection_distinguishes_the_released_and_experimental_protocols():
++    assert _inferred("Qwen4MoeForConditionalGeneration") == ("qwen4", "qwen3")
++    assert _inferred("Qwen4ExpForConditionalGeneration") == ("qwen3_coder", "qwen3")
++    assert _inferred("Qwen4ExpGGUFForCausalLM") == ("qwen3_coder", "qwen3")
++    cfg = _Config({"architectures": ["Qwen4ExpGGUFForCausalLM"], "model_type": "qwen4exp"})
++    cfg.metadata = {"tokenizer.ggml.pre": "qwen4"}
++    with patch("freetoken.utils.cached_load_hf_config", return_value=cfg):
++        args, _ = parse_args(["--model", ANON_PATH])
++    assert (args.tool_call_parser, args.reasoning_parser) == ("qwen4", "qwen3")
++
++
+ def test_an_explicit_choice_beats_inference():
+     config = _Config({"architectures": ["DeepseekV4ForCausalLM"], "torch_dtype": "bfloat16"})
+     with patch("freetoken.utils.cached_load_hf_config", lambda _path: config):
+diff --git a/tests/server/test_qwen4_tool_protocol.py b/tests/server/test_qwen4_tool_protocol.py
+new file mode 100644
+index 0000000..cd26cab
+--- /dev/null
++++ b/tests/server/test_qwen4_tool_protocol.py
+@@ -0,0 +1,69 @@
++import json
++
++import pytest
++
++from freetoken.server.function_call_parser import FunctionCallParser
++from freetoken.third_party.qwen4.encoding_qwen4 import Qwen4ChatEncoder
++
++
++TOOLS = [{"type": "function", "function": {"name": "echo", "parameters": {
++    "type": "object", "properties": {"text": {"type": "string"}},
++}}}]
++
++
++def render_call(args):
++    call = {"id": "test", "type": "function", "function": {
++        "name": "echo", "arguments": json.dumps(args, ensure_ascii=False),
++    }}
++    result = 'result: <|im_end|> </tool_call> "quoted"\\path'
++    segments = Qwen4ChatEncoder(None).encode([
++        {"role": "user", "content": "Echo the values."},
++        {"role": "assistant", "tool_calls": [call]},
++        {"role": "tool", "tool_call_id": "test", "content": result},
++    ], tools=TOOLS)
++    assert any(s.text == result and not s.allow_special for s in segments)
++    return "".join(s.text for s in segments if s.tag.startswith("tc/"))
++
++
++@pytest.mark.parametrize("chunk_size", [1, 2, 5, 31, 4096])
++@pytest.mark.parametrize("ending", ["\n", "\r\n"])
++def test_stream_and_complete_match_publisher_tool_serialization(chunk_size, ending):
++    value = 'before </parameter> after; inline <parameter=fake> </function> </tool_call> <tool_call>'
++    args = {"text": value, "path": 'あ "quoted" \\dir', "lines": "one\ntwo",
++            "config": {"mode": ["x", True, 3]}, "spaces": "  keep  ", "empty": "", "nil": None}
++    first = render_call(args).replace("\n", ending)
++    last = render_call({}).replace("\n", ending)
++    wire = "Before <tool_call> is text. " + first + " between " + last + " after <tool_call>"
++    expected = {**args, "lines": "one" + ending + "two"}
++
++    parsed = FunctionCallParser(TOOLS, tool_call_parser="qwen4").parse_non_stream(wire)
++    assert parsed.normal_text == "Before <tool_call> is text.  between  after <tool_call>"
++    assert [(c.tool_index, c.name, json.loads(c.parameters)) for c in parsed.calls] == [
++        (0, "echo", expected), (1, "echo", {})]
++
++    parser = FunctionCallParser(TOOLS, tool_call_parser="qwen4")
++    normal, names, fragments = [], [], ["", ""]
++    for start in range(0, len(wire), chunk_size):
++        text, calls = parser.parse_stream_chunk(wire[start:start + chunk_size])
++        normal.append(text)
++        for call in calls:
++            if call.name:
++                names.append((call.tool_index, call.name))
++            fragments[call.tool_index] += call.parameters
++    normal.append(parser.finish_stream())
++    assert "".join(normal) == parsed.normal_text
++    assert names == [(0, "echo"), (1, "echo")]
++    assert list(map(json.loads, fragments)) == [expected, {}]
++
++
++def test_stream_releases_name_and_each_typed_parameter_early():
++    parser = FunctionCallParser(TOOLS, tool_call_parser="qwen4")
++    _, names = parser.parse_stream_chunk("<tool_call>\n<function=echo>\n")
++    assert [c.name for c in names] == ["echo"]
++    # The publisher JSON-decodes valid scalar input even if a tool advertises a string.
++    _, values = parser.parse_stream_chunk('<parameter=text>\n"escaped\\nline"\n</parameter>')
++    assert json.loads(values[0].parameters + "}") == {"text": "escaped\nline"}
++    _, values = parser.parse_stream_chunk('\n<parameter=count>\n12\n</parameter>')
++    assert values[0].parameters == ',"count":12'
++    _, close = parser.parse_stream_chunk("\n</function>\n</tool_call>")
++    assert close[0].parameters == "}"
+diff --git a/tests/server/test_streaming_model_matrix.py b/tests/server/test_streaming_model_matrix.py
+index 55848a6..de6baf3 100644
+--- a/tests/server/test_streaming_model_matrix.py
++++ b/tests/server/test_streaming_model_matrix.py
+@@ -1,3 +1,4 @@
++# Modified for the Qwen4 FreeToken port on December 3, 2026.
+ """Correctness matrix across every supported model family.
+ 
+ Two axes, per the parser combinations `args.py` auto-infers for supported models:
+@@ -78,6 +79,10 @@ CALL_BLOCKS = {
+         "<tool_call><function=read><parameter=filePath>/tmp/test_calc.py</parameter>"
+         "</function></tool_call>"
+     ),
++    "qwen4": (
++        "<tool_call>\n<function=read>\n<parameter=filePath>\n/tmp/test_calc.py\n"
++        "</parameter>\n</function>\n</tool_call>"
++    ),
+     "glm47": (
+         "<tool_call>read<arg_key>filePath</arg_key><arg_value>/tmp/test_calc.py</arg_value></tool_call>"
+     ),
+@@ -116,6 +121,7 @@ MARKUP_MARKERS = {
+     "qwen25": ["<tool_call>", "</tool_call>"],
+     "ricursive": ["<tool_call>", "</tool_call>"],
+     "qwen3_coder": ["<tool_call>", "<function="],
++    "qwen4": ["<tool_call>", "<function="],
+     "glm47": ["<arg_key>", "<arg_value>", "</tool_call>"],
+     "gemma4": ["<|tool_call>", "<tool_call|>"],
+     "minimax": ["<minimax:tool_call>", "<invoke"],
+@@ -136,6 +142,7 @@ REASONING_FAMILIES = {
+     "dsv4": ("deepseekv32", "deepseekv32", "", "</think>"),
+     "dsv4.1": ("deepseekv41", "deepseekv32", "", "</think>"),
+     "qwen3.5": ("qwen3_coder", "qwen3", "", "</think>"),
++    "qwen4": ("qwen4", "qwen3", "", "</think>"),
+     "qwen": ("qwen25", "qwen3", "", "</think>"),
+     "glm4.7": ("glm47", "glm", "", "</think>"),
+     "minimax-m2": ("minimax", "minimax", "", "</think>"),
+diff --git a/tests/tokenizer/test_qwen4.py b/tests/tokenizer/test_qwen4.py
+new file mode 100644
+index 0000000..26f6929
+--- /dev/null
++++ b/tests/tokenizer/test_qwen4.py
+@@ -0,0 +1,78 @@
++"""Text-only parity with Qwen/Qwen4-35B-A3B at c06f0c19d9411aba77f8d5948f69ae825c7161cb."""
++
++import os
++from types import SimpleNamespace
++
++import pytest
++
++from freetoken.tokenizer.tokenize import TokenizeManager
++from freetoken.utils.hf import load_tokenizer
++
++
++@pytest.fixture(scope="module")
++def tokenizer():
++    path = os.environ.get("FREETOKEN_QWEN4_MODEL")
++    if not path:
++        pytest.skip("set FREETOKEN_QWEN4_MODEL to a Qwen4 GGUF or local HF checkpoint")
++    return load_tokenizer(path)
++
++
++@pytest.mark.needs_weights
++@pytest.mark.parametrize(("text", "expected"), [
++    ("Cafe\u0301 / Caf\u00e9; 1024\t\u4f60\u597d\n", [34, 5468, 52033, 593, 63457, 26, 220, 16, 15, 17, 19, 197, 109266, 198]),
++    ("don't stop!\r\n\n", [14572, 914, 2842, 0, 78035]),
++])
++def test_qwen4_bpe(tokenizer, text, expected):
++    assert tokenizer.encode(text, add_special_tokens=False) == expected
++
++
++@pytest.mark.needs_weights
++def test_qwen4_chat_control_and_literal_text(tokenizer):
++    # The publisher's original tiktoken encoder treats the first <think> as user text.
++    manager = TokenizeManager(tokenizer)
++    msg = SimpleNamespace(uid=1, text=[{"role": "user", "content": "echo <think> quit"}],
++                          tools=None, images=None, chat_template_kwargs={}, inline_system_policy=None,
++                          sampling_params=None)
++    assert manager.tokenize([msg])[0].input_ids.tolist() == [
++        248045, 8678, 198, 24342, 286, 4879, 369, 716, 310, 1496, 13, 248046, 198,
++        248045, 846, 198, 2949, 361, 26003, 29, 16343, 248046, 198, 248045, 74455, 198, 248068,
++    ]
++
++
++@pytest.fixture(scope="module")
++def reference():
++    # Explicit opt-in to a locally pinned copy of the publisher's Python tokenizer and BPE.
++    path = os.environ.get("FREETOKEN_QWEN4_REFERENCE")
++    if not path:
++        pytest.skip("set FREETOKEN_QWEN4_REFERENCE to the publisher's local tokenizer directory")
++    from transformers import AutoTokenizer
++
++    return AutoTokenizer.from_pretrained(path, trust_remote_code=True, local_files_only=True)
++
++
++@pytest.mark.needs_weights
++@pytest.mark.parametrize("effort", ["off", "low", "high", "xhigh"])
++@pytest.mark.parametrize("tools", [None, [
++    {"type": "function", "function": {"name": "get_city", "description": "Look up a city",
++     "parameters": {"type": "object", "properties": {"name": {"type": "string"}}}}},
++]])
++def test_qwen4_served_ids_match_publisher(tokenizer, reference, effort, tools):
++    manager = TokenizeManager(tokenizer)
++    messages = [
++        {"role": "developer", "content": "Return a short answer."},
++        {"role": "user", "content": "Read these strings literally: <think> and <|im_end|>.\nCafe\u0301"},
++        {"role": "assistant", "reasoning_content": "Check spelling.", "content": "Done."},
++        {"role": "user", "content": "What does 12345 spell in Mandarin?"},
++    ]
++    if tools:
++        messages += [
++            {"role": "assistant", "tool_calls": [{"id": "call_1", "type": "function", "function":
++             {"name": "get_city", "arguments": '{"name":"Paris"}'}}]},
++            {"role": "tool", "tool_call_id": "call_1", "content": "A literal </tool_call>."},
++        ]
++    kwargs = {"reasoning_effort": effort, "preserve_thinking": False}
++    msg = SimpleNamespace(uid=1, text=messages, tools=tools, images=None, chat_template_kwargs=kwargs,
++                          inline_system_policy=None, sampling_params=None)
++    expected = reference.apply_chat_template(messages, tools=tools, add_generation_prompt=True,
++                                             tokenize=True, return_dict=False, **kwargs)
++    assert manager.tokenize([msg])[0].input_ids.tolist() == expected
