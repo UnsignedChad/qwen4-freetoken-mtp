@@ -1,5 +1,5 @@
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "model": "Qwen4-35B-A3B",
   "gpu": "RTX 3090",
   "vram_gib": 24,
@@ -29,7 +29,8 @@
         "end_to_end_seconds": [
           3.9
         ]
-      }
+      },
+      "profile": "baseline"
     },
     {
       "name": "llama.cpp + MTP",
@@ -51,10 +52,11 @@
         "end_to_end_seconds": [
           3.8
         ]
-      }
+      },
+      "profile": "native_mtp"
     },
     {
-      "name": "FreeToken + MTP",
+      "name": "FreeToken offload + MTP",
       "implementation": "FreeToken",
       "mtp": true,
       "configured_context_tokens": 8192,
@@ -72,6 +74,30 @@
         "output_tokens": 160,
         "end_to_end_seconds": [
           39.77
+        ]
+      },
+      "profile": "offload_mtp"
+    },
+    {
+      "name": "FreeToken fused + MTP",
+      "implementation": "FreeToken",
+      "profile": "fused_mtp",
+      "mtp": true,
+      "configured_context_tokens": 57344,
+      "short": {
+        "prompt_tokens": 60,
+        "output_tokens": 160,
+        "decode_tokens_per_second": [
+          198.0146079568405,
+          198.94824769458083,
+          195.29833074615638
+        ]
+      },
+      "long": {
+        "prompt_tokens": 5464,
+        "output_tokens": 160,
+        "end_to_end_seconds": [
+          2.42
         ]
       }
     }
@@ -91,8 +117,8 @@
     "other_shards_drive": "WD Red Plus 8 TB SATA HDD"
   },
   "measurement_conditions": {
-    "short_note": "FreeToken short runs may include concurrent validation traffic.",
-    "long_note": "A separate validation request overlapped the 39.77 s FreeToken run.",
+    "short_note": "The historical offload run may include concurrent validation traffic.",
+    "long_note": "The historical 39.77 s offload run overlapped another validation request.",
     "isolated_wall_time_comparison": false
   }
 }

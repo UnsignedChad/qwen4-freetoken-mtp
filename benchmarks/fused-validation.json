@@ -1,0 +1,99 @@
+{
+  "01_auth": {
+    "passed": true
+  },
+  "02_catalog": {
+    "passed": true
+  },
+  "03_vision": {
+    "passed": true
+  },
+  "04_tool": {
+    "passed": true
+  },
+  "05_legacy": {
+    "passed": true
+  },
+  "06_warm": {
+    "passed": true,
+    "requests": [
+      {
+        "wall_s": 0.55592,
+        "first_content_s": 0.20954079180955887,
+        "prompt_sha256": "ed0c9106bcf19c4bc4626836950e6bfe3435844bc70d81fa274c89032af59992",
+        "cache_n": 0,
+        "draft_n": 72,
+        "draft_n_accepted": 61,
+        "prompt_tokens": 45,
+        "completion_tokens": 86
+      },
+      {
+        "wall_s": 0.50594,
+        "first_content_s": 0.1658314880914986,
+        "prompt_sha256": "ed0c9106bcf19c4bc4626836950e6bfe3435844bc70d81fa274c89032af59992",
+        "cache_n": 0,
+        "draft_n": 72,
+        "draft_n_accepted": 61,
+        "prompt_tokens": 45,
+        "completion_tokens": 86
+      },
+      {
+        "wall_s": 0.51322,
+        "first_content_s": 0.16753444308415055,
+        "prompt_sha256": "ed0c9106bcf19c4bc4626836950e6bfe3435844bc70d81fa274c89032af59992",
+        "cache_n": 0,
+        "draft_n": 72,
+        "draft_n_accepted": 61,
+        "prompt_tokens": 45,
+        "completion_tokens": 86
+      },
+      {
+        "wall_s": 0.57262,
+        "first_content_s": 0.22769607417285442,
+        "prompt_sha256": "ed0c9106bcf19c4bc4626836950e6bfe3435844bc70d81fa274c89032af59992",
+        "cache_n": 0,
+        "draft_n": 72,
+        "draft_n_accepted": 61,
+        "prompt_tokens": 45,
+        "completion_tokens": 86
+      }
+    ],
+    "reported_warm_summary": {
+      "samples": 3,
+      "median_first_content_s": 0.16753444308415055,
+      "median_wall_s": 0.51322,
+      "draft_n": 216,
+      "draft_n_accepted": 183
+    }
+  },
+  "07_long_recall": {
+    "passed": true,
+    "requests": [
+      {
+        "wall_s": 18.09642,
+        "first_content_s": 18.03122221119702,
+        "prompt_sha256": "fd4304e3f5f6d5c767a797da1f3475e84deac479ec5996d518248eae7a19b120",
+        "cache_n": 0,
+        "draft_n": 12,
+        "draft_n_accepted": 5,
+        "prompt_tokens": 51506,
+        "completion_tokens": 10
+      }
+    ]
+  },
+  "08_prefix_reuse": {
+    "passed": true,
+    "requests": [
+      {
+        "wall_s": 0.39986,
+        "first_content_s": 0.33282299898564816,
+        "prompt_sha256": "f7779ed8a8fcb8b78d7b560cf539bfcd8e6f09e79d33be83008e8bd052d836d1",
+        "cache_n": 51456,
+        "draft_n": 12,
+        "draft_n_accepted": 6,
+        "prompt_tokens": 51513,
+        "completion_tokens": 10
+      }
+    ]
+  }
+}

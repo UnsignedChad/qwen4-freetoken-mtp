@@ -16,12 +16,12 @@ This repository packages a Qwen4 port of FreeToken, a Linux setup for multi-toke
 | Other weights | The 8 TB WD Red Plus SATA hard drive on ext4 held the first shard, external draft head and optional F16 vision projector. |
 | Software | Debian 13, Linux 6.12.115+deb13.1-amd64, NVIDIA driver 615.71.09. The FreeToken run used CPython 3.12.14 and PyTorch 2.14.1+cu130. The llama.cpp b12973 binary used its CUDA 12.8 distribution. |
 
-Storage placement is part of the method. In the 8K FreeToken profile, the engine reads the table on demand and initializes a routed expert bank of about 16.25 GiB in host RAM. The input prompt, the OS file cache, and which weights are resident when a request starts can all affect wall time.
+Storage placement is part of the method. In the 8K FreeToken offload profile, the engine reads the table on demand and initializes a routed expert bank of about 16.25 GiB in host RAM. The 57K fused profile places the target's 16.2 GiB expert bank on the GPU, places the vision projector weights in host memory, and reserves approximately 1.13 GiB for its KV cache. The input prompt, the OS file cache, and which weights are resident when a request starts can all affect wall time.
 
 ## Reproduce the setup
 
 1. Follow the [Linux install and launch instructions](runtime/README.md) to fetch pinned model and runtime artifacts. Check the model files against the [SHA-256 list](runtime/model-files.sha256).
-2. Choose one profile per server run. `llama-baseline` and `llama` differ only in the native draft settings. The measured `freetoken` profile uses three MTP steps, the external Q8_0 head, disk-backed n-gram lookup, a 256-token prefill chunk and one request slot. The llama.cpp profiles had a 57,344-token context. The FreeToken offload profile had an 8,192-token context.
+2. Choose one profile per server run. `llama-baseline` and `llama` differ only in the native draft settings. Both FreeToken profiles use the external Q8_0 head, three MTP steps and one request slot. The offload profile uses a 256-token prefill chunk and an 8,192-token context. The fused profile uses a 1,024-token prefill chunk and a 57,344-token context. The two llama.cpp profiles also use a 57,344-token context.
 3. With the server running, use the following command at the repository root. Keep other clients disconnected for an isolated repetition. The two warmups check arithmetic and a tool call. The timed inputs are a short coding request repeated three times, then a synthetic long request.
 
 ```bash
@@ -40,14 +40,17 @@ Requests used greedy decoding, thinking disabled and a 160-token output cap. “
 | llama.cpp baseline | 109.6 | 1.60 | 2,371 | 99.8 | 3.90 |
 | llama.cpp + native MTP | 147.6 | 1.19 | 2,179 | 123.4 | 3.80 |
 | FreeToken + Q8_0 MTP, offload | 173.7 | 2.60 | 141 | 159.6 | 39.77 |
+| FreeToken + Q8_0 MTP, fused | 198.0 | 1.05 | 3,678 | 174.7 | 2.42 |
 
-On the short workload (60 input, 160 output), FreeToken accepted 103 of 168 proposed tokens per run. On the long workload (5,464 input, 160 output), all three configurations returned the requested revision and threshold, and their reply hashes matched. The [per-request records](benchmarks/observations.json) include token counts, output hashes and timing counters.
+On the short workload (60 input, 160 output), both FreeToken profiles accepted 103 of 168 proposed tokens per run. On the long workload (5,464 input, 160 output), all four configurations returned the requested revision and threshold. The fused profile produced a different reply hash from the earlier three. The [per-request records](benchmarks/observations.json) include token counts, output hashes and timing counters.
 
-**Traffic during the original measurements.** A separate validation request overlapped the FreeToken long request for about 16.6 seconds. The short requests also ran in a validation window. Subtracting the overlap would not recover an isolated latency. Different runtime settings, draft formats and context allocations also affect the comparison. These two prompts measure the specified deployments and give limited evidence about other workloads or model quality.
+**Traffic and interpretation.** A separate validation request overlapped the original offload long request for about 16.6 seconds. The original offload short requests also ran in a validation window. The fused replay ran sequentially after functional testing, on a warm server with no concurrent inference client. Runtime settings, draft formats, context allocations and prior cache state affect the comparison. These two prompts measure the specified deployments and give limited evidence about other workloads or model quality.
+
+**Large context and time to first text.** In a separate synthetic recall check, the fused profile returned the correct identifier on a 51,506-token input. Its first text arrived in 18.03 s. A follow-up with 51,513 input tokens reused 51,456 cached tokens, delivered first text in 0.33 s, and returned the same identifier. On three short warmed streaming requests the median time to first text was 0.17 s. These streaming tests answer a different question from the full-reply times in the chart. [Per-request streaming measurements](benchmarks/fused-validation.json)
 
 ## Sources and attribution
 
-The [publication patch](port/freetoken-qwen4-public.patch) applies to FreeToken commit `bd210ed115744c02e7d4f96d61b1e4b8b34278c1`. The [attribution file](port/ATTRIBUTION.md) and [provenance manifest](port/PATCH-PROVENANCE.json) identify the upstream files and licenses. The latest published port adds tool-protocol fixes covered by CPU/API regression tests. The timed GPU observations used the earlier serving build of the port.
+The [publication patch](port/freetoken-qwen4-public.patch) applies to FreeToken commit `bd210ed115744c02e7d4f96d61b1e4b8b34278c1`. The [attribution file](port/ATTRIBUTION.md) and [provenance manifest](port/PATCH-PROVENANCE.json) identify the upstream files and licenses. The original offload observations used the earlier serving build of the port. The fused run used the updated port, including the parser fix tested with a streaming tool call containing literal closing-tag text.
 
 - [Qwen4 model and tokenizer](https://huggingface.co/Qwen/Qwen4-35B-A3B/tree/c06f0c19d9411aba77f8d5948f69ae825c7161cb) · [Pinned Unsloth GGUF files](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/baa46a43ed24a6d0a8f058087cab2cae7f4e84cd)
 - [FreeToken implementation](https://github.com/FlashML-org/FreeToken/tree/bd210ed115744c02e7d4f96d61b1e4b8b34278c1) · [FreeToken paper](https://arxiv.org/abs/2608.16157)

@@ -18,12 +18,12 @@ from matplotlib.lines import Line2D
 BASE = Path(__file__).resolve().parent
 INK, SECONDARY = "#152a39", "#445866"
 PAPER, RULE = "#f8faf9", "#cbd4d7"
-COLORS = ["#697c89", "#007469", "#314f99"]
+COLORS = ["#697c89", "#007469", "#7860a0", "#304d91"]
 
 def validate(data):
     methods = data["methods"]
-    if data["schema_version"] != 2 or len(methods) != 3:
-        raise ValueError("Expected schema version 2 and three benchmark methods")
+    if data["schema_version"] != 3 or len(methods) != 4:
+        raise ValueError("Expected schema version 3 and four benchmark methods")
     for subset, field in [("short", "decode_tokens_per_second"), ("long", "end_to_end_seconds")]:
         first = methods[0][subset]
         for method in methods:
@@ -40,14 +40,14 @@ def figure(data, output):
     names = [m["name"] for m in methods]
     if len({m["configured_context_tokens"] for m in methods if m["implementation"] == "llama.cpp"}) != 1:
         raise ValueError("llama.cpp methods must have the same configured context for this layout")
-    by_impl = {m["implementation"]:m["configured_context_tokens"] for m in methods}
+    context = {m["profile"]:m["configured_context_tokens"] for m in methods}
     try:
         font_manager.findfont("Roboto", fallback_to_default=False)
         font = "Roboto"
     except ValueError:
         font = "DejaVu Sans"
     plt.rcParams.update({"font.family":font,"axes.unicode_minus":False,"svg.fonttype":"none"})
-    fig = plt.figure(figsize=(10,9.45),dpi=200,facecolor=PAPER)
+    fig = plt.figure(figsize=(10.4,10.1),dpi=200,facecolor=PAPER)
 
     def label(x, y, value, size, color=INK, weight="normal", **other):
         return fig.text(x, y, value, fontsize=size, color=color, weight=weight, va="center", **other)
@@ -70,10 +70,10 @@ def figure(data, output):
         detail=f"{runs[0]['prompt_tokens']:,} input  /  {runs[0]['output_tokens']:,} output tokens"
         aggregate=f"median of {n} runs" if n!=1 else "one run per method"
         label(.052,y+height+.052,detail+"    ·    "+aggregate,15,SECONDARY)
-        ax=fig.add_axes([.330,y,.618,height],facecolor=PAPER)
+        ax=fig.add_axes([.368,y,.580,height],facecolor=PAPER)
         bound=math.ceil(max(vals)/tick_step)*tick_step
         ax.set_xlim(0,bound*width_scale)
-        ax.set_ylim(-.57,2.57)
+        ax.set_ylim(-.57,len(methods)-.43)
         ax.set_xticks(list(range(0,bound+1,tick_step)))
         ax.tick_params(axis="x",labelsize=11.5,colors=SECONDARY,length=0,pad=3)
         ax.set_yticks([])
@@ -82,25 +82,27 @@ def figure(data, output):
         ax.grid(axis="x",color=RULE,linewidth=.72)
         ax.set_axisbelow(True)
         for i,(name,value,color) in enumerate(zip(names,vals,COLORS)):
-            row=2-i
+            row=len(methods)-1-i
             ax.barh(row,value,height=.47,color=color,zorder=2)
-            ly=y+height*(row+.57)/3.14
-            label(.052,ly,name,15.8,weight="medium")
+            ly=y+height*(row+.57)/(len(methods)+.14)
+            label(.052,ly,name,15,weight="medium")
             precision=1 if unit=="tok/s" else 2
             text=f"{value:.{precision}f} {unit}"
             ax.annotate(text,xy=(value,row),xytext=(5,0),textcoords="offset points",
                         ha="left",va="center",fontsize=15,color=INK,weight="bold",clip_on=False)
         return ax
 
-    panel(.562,.146,"Short prompt · decode speed","short","decode_tokens_per_second","tok/s",50,1.24)
+    panel(.554,.158,"Short prompt · decode speed","short","decode_tokens_per_second","tok/s",50,1.24)
     label(.052,.507,notes["short_note"],13.4,SECONDARY)
     rule(.472)
-    panel(.212,.146,"Long prompt · end-to-end latency","long","end_to_end_seconds","s",10,1.24)
-    label(.052,.149,notes["long_note"],14.4,INK,weight="medium")
+    panel(.202,.163,"Long prompt · end-to-end latency","long","end_to_end_seconds","s",10,1.24)
+    label(.052,.148,notes["long_note"],14.4,INK,weight="medium")
     rule(.112)
-    label(.052,.077,f"Context limits   /   llama.cpp {by_impl['llama.cpp']:,}  ·  FreeToken {by_impl['FreeToken']:,} tokens",15.2,weight="medium")
+    if context["baseline"] != context["native_mtp"] or context["baseline"] != context["fused_mtp"]:
+        raise ValueError("Expected the baseline, native MTP and fused MTP profiles to share a context limit")
+    label(.052,.077,f"Context limits   /   offload {context['offload_mtp']:,}  ·  other profiles {context['baseline']:,} tokens",15.2,weight="medium")
     label(.052,.036,f"llama.cpp {data['runtimes']['llama.cpp']}   /   FreeToken {data['runtimes']['FreeToken']}   /   MTP = multi-token prediction",11.6,SECONDARY)
-    fig.savefig(output,dpi=200,facecolor=PAPER,metadata={"Title":f"{data['model']} inference on an {data['gpu']}","Description":"Decode rate and request latency for three configurations."})
+    fig.savefig(output,dpi=200,facecolor=PAPER,metadata={"Title":f"{data['model']} inference on an {data['gpu']}","Description":"Decode rate and request latency for four configurations."})
     plt.close(fig)
 
 def main():

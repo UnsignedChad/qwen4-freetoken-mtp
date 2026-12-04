@@ -56,9 +56,12 @@ KEY_FILE="$PWD/qwen4-api.key"
 (umask 077; set -C; openssl rand -hex 32 > "$KEY_FILE")
 ```
 
-Run one engine at a time on a single 3090. The default port is 8080. Set `PORT` to choose another.
+Run one engine at a time on a single 3090. The measured 57,344-token FreeToken profile with GPU-resident experts uses the `freetoken-fused` command. The default port is 8080. Set `PORT` to choose another.
 
 ```bash
+# FreeToken fused, 57,344-token context, external Q8_0 draft and F16 vision tower
+bash serve-linux.sh freetoken-fused "$FT_INSTALL" "$MODEL" "$KEY_FILE" "$MTP" "$MMPROJ"
+
 # llama.cpp, embedded MTP, 57,344-token context, optional vision tower
 bash serve-linux.sh llama "$LLAMA_INSTALL" "$MODEL" "$KEY_FILE" "$MMPROJ"
 
@@ -69,7 +72,9 @@ bash serve-linux.sh llama-baseline "$LLAMA_INSTALL" "$MODEL" "$KEY_FILE" "$MMPRO
 bash serve-linux.sh freetoken "$FT_INSTALL" "$MODEL" "$KEY_FILE" "$MTP"
 ```
 
-The FreeToken profile runs the expert cache in `offload` mode, reads the n-gram table from disk and uses the Qwen4 global hidden-state RMS setting for the draft. A first run can spend several minutes loading expert banks and compiling CUDA kernels. The launcher preserves compilation caches under the install directory. `CTX_SIZE` overrides context and FreeToken KV capacity together. Additional context or vision changes the memory budget. The two examples above correspond to different contexts and inference backends.
+The fused profile keeps 40 target expert banks on the GPU and streams the vision encoder weights from host RAM. It uses a 1,024-token prefill batch and `--memory-ratio 0.91`. In the test environment, graph warmup left approximately 1.6 GiB of GPU memory free.
+
+The 8K FreeToken profile runs the expert cache in `offload` mode, reads the n-gram table from disk and uses the Qwen4 global hidden-state RMS setting for the draft. A first run can spend several minutes loading expert banks and compiling CUDA kernels. The launcher preserves compilation caches under the install directory. `CTX_SIZE` overrides context and FreeToken KV capacity together. Additional context or vision changes the memory budget. The commands select the runtime and context settings in the benchmark table.
 
 ## Check a real completion
 

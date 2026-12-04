@@ -151,5 +151,56 @@
       "content_sha256": "a94b95866d6383a4630b22f9cb6470162684b82c34bf6d6734678e718c64a793",
       "fact_check": true
     }
+  ],
+  "freetoken-mtp-fused": [
+    {
+      "kind": "short",
+      "content_sha256": "603f8585b23db6515d55fc301b28f2e7a711342283ca61234d41e936474b23b3",
+      "end_to_end_tps": 152.85,
+      "elapsed": 1.05,
+      "prompt": 60,
+      "output": 160,
+      "decode": 198.0146079568405,
+      "prefill": 252.6938470003532,
+      "draft_n": 168,
+      "draft_accepted": 103
+    },
+    {
+      "kind": "short",
+      "content_sha256": "603f8585b23db6515d55fc301b28f2e7a711342283ca61234d41e936474b23b3",
+      "end_to_end_tps": 164.52,
+      "elapsed": 0.97,
+      "prompt": 60,
+      "output": 160,
+      "decode": 198.94824769458083,
+      "prefill": 357.23421294234004,
+      "draft_n": 168,
+      "draft_accepted": 103
+    },
+    {
+      "kind": "short",
+      "content_sha256": "603f8585b23db6515d55fc301b28f2e7a711342283ca61234d41e936474b23b3",
+      "end_to_end_tps": 151.61,
+      "elapsed": 1.06,
+      "prompt": 60,
+      "output": 160,
+      "decode": 195.29833074615638,
+      "prefill": 254.87584191091693,
+      "draft_n": 168,
+      "draft_accepted": 103
+    },
+    {
+      "kind": "long",
+      "content_sha256": "749281216b5e375e0b9ab18b31801d604300c42f2ebf1ba54f20ea21ac7bae1d",
+      "end_to_end_tps": 66.11,
+      "elapsed": 2.42,
+      "prompt": 5464,
+      "output": 160,
+      "decode": 174.69573042430304,
+      "prefill": 3678.1030803971857,
+      "draft_n": 183,
+      "draft_accepted": 98,
+      "fact_check": true
+    }
   ]
 }
