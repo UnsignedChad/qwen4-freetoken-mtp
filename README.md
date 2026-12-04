@@ -39,12 +39,12 @@ Requests used greedy decoding, thinking disabled and a 160-token output cap. “
 | --- | ---: | ---: | ---: | ---: | ---: |
 | llama.cpp baseline | 109.6 | 1.60 | 2,371 | 99.8 | 3.90 |
 | llama.cpp + native MTP | 147.6 | 1.19 | 2,179 | 123.4 | 3.80 |
-| FreeToken + Q8_0 MTP, offload | 173.7 | 2.60 | 141 | 159.6 | 39.77 |
+| FreeToken + Q8_0 MTP, offload | 177.0 | 2.59 | 148 | 149.2 | 37.95 |
 | FreeToken + Q8_0 MTP, fused | 198.0 | 1.05 | 3,678 | 174.7 | 2.42 |
 
 On the short workload (60 input, 160 output), both FreeToken profiles accepted 103 of 168 proposed tokens per run. On the long workload (5,464 input, 160 output), all four configurations returned the requested revision and threshold. The fused profile produced a different reply hash from the earlier three. The [per-request records](benchmarks/observations.json) include token counts, output hashes and timing counters.
 
-**Traffic and interpretation.** A separate validation request overlapped the original offload long request for about 16.6 seconds. The original offload short requests also ran in a validation window. The fused replay ran sequentially after functional testing, on a warm server with no concurrent inference client. Runtime settings, draft formats, context allocations and prior cache state affect the comparison. These two prompts measure the specified deployments and give limited evidence about other workloads or model quality.
+**Traffic and interpretation.** Both FreeToken rows above used sequential requests and an isolated inference endpoint. An earlier offload run took 39.77 s and overlapped a separate validation request. Repeating that profile with a single client still took 37.95 s. The fused run finished in 2.42 s, with prompt processing at 3,678 tokens/s versus 148 for offload. Expert placement, prefill chunk size, memory allocation and context all changed together. The timing difference applies to those complete configurations. Each long figure is a single observation and the servers had different cache histories. The earlier mixed-traffic results remain in the per-request records.
 
 **Large context and time to first text.** In a separate synthetic recall check, the fused profile returned the correct identifier on a 51,506-token input. Its first text arrived in 18.03 s. A follow-up with 51,513 input tokens reused 51,456 cached tokens, delivered first text in 0.33 s, and returned the same identifier. On three short warmed streaming requests the median time to first text was 0.17 s. These streaming tests answer a different question from the full-reply times in the chart. [Per-request streaming measurements](benchmarks/fused-validation.json)
 

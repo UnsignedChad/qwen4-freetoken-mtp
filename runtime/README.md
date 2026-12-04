@@ -74,6 +74,19 @@ bash serve-linux.sh freetoken "$FT_INSTALL" "$MODEL" "$KEY_FILE" "$MTP"
 
 The fused profile keeps 40 target expert banks on the GPU and streams the vision encoder weights from host RAM. It uses a 1,024-token prefill batch and `--memory-ratio 0.91`. In the test environment, graph warmup left approximately 1.6 GiB of GPU memory free.
 
+### Replaying a tuning candidate
+
+In the following example, the speculative draft proposes two tokens per step group, and the target processes at most 1,024 prompt tokens per prefill chunk. Set `MTP_STEPS=0` to run the same fused target without the draft. For that control the launcher accepts `-` in the draft file position. Set `PREFILL_CHUNK=2048` to test a larger chunk. Stop the previous instance before launching another geometry.
+
+```bash
+MTP_STEPS=2 PREFILL_CHUNK=1024 bash serve-linux.sh freetoken-fused \
+  "$FT_INSTALL" "$MODEL" "$KEY_FILE" "$MTP" "$MMPROJ"
+
+# In a second shell, from the repository root
+python3 benchmarks/tune.py --port 8080 --key-file ./runtime/qwen4-api.key \
+  --draft-steps 2 --prefill-chunk 1024 --round 1 --output replay-tuning.json
+```
+
 The 8K FreeToken profile runs the expert cache in `offload` mode, reads the n-gram table from disk and uses the Qwen4 global hidden-state RMS setting for the draft. A first run can spend several minutes loading expert banks and compiling CUDA kernels. The launcher preserves compilation caches under the install directory. `CTX_SIZE` overrides context and FreeToken KV capacity together. Additional context or vision changes the memory budget. The commands select the runtime and context settings in the benchmark table.
 
 ## Check a real completion

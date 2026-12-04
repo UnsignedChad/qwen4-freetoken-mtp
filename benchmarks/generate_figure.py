@@ -72,7 +72,7 @@ def figure(data, output):
         label(.052,y+height+.052,detail+"    ·    "+aggregate,15,SECONDARY)
         ax=fig.add_axes([.368,y,.580,height],facecolor=PAPER)
         bound=math.ceil(max(vals)/tick_step)*tick_step
-        ax.set_xlim(0,bound*width_scale)
+        ax.set_xlim(0,bound*max(width_scale, 1.28))
         ax.set_ylim(-.57,len(methods)-.43)
         ax.set_xticks(list(range(0,bound+1,tick_step)))
         ax.tick_params(axis="x",labelsize=11.5,colors=SECONDARY,length=0,pad=3)
@@ -95,7 +95,7 @@ def figure(data, output):
     panel(.554,.158,"Short prompt · decode speed","short","decode_tokens_per_second","tok/s",50,1.24)
     label(.052,.507,notes["short_note"],13.4,SECONDARY)
     rule(.472)
-    panel(.202,.163,"Long prompt · end-to-end latency","long","end_to_end_seconds","s",10,1.24)
+    panel(.202,.163,"Long prompt · end-to-end latency","long","end_to_end_seconds","s",10,1.28)
     label(.052,.148,notes["long_note"],14.4,INK,weight="medium")
     rule(.112)
     if context["baseline"] != context["native_mtp"] or context["baseline"] != context["fused_mtp"]:

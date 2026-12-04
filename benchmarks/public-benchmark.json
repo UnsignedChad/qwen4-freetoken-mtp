@@ -30,7 +30,12 @@
           3.9
         ]
       },
-      "profile": "baseline"
+      "profile": "baseline",
+      "run_conditions": {
+        "measurement_window": "original llama.cpp replay",
+        "source": "observations.json",
+        "source_sha256": "3d83deb7edb5a6785518387ee0317da2db847a8e597800947869d4b7f1c10149"
+      }
     },
     {
       "name": "llama.cpp + MTP",
@@ -53,7 +58,12 @@
           3.8
         ]
       },
-      "profile": "native_mtp"
+      "profile": "native_mtp",
+      "run_conditions": {
+        "measurement_window": "original llama.cpp replay",
+        "source": "observations.json",
+        "source_sha256": "3d83deb7edb5a6785518387ee0317da2db847a8e597800947869d4b7f1c10149"
+      }
     },
     {
       "name": "FreeToken offload + MTP",
@@ -64,19 +74,25 @@
         "prompt_tokens": 60,
         "output_tokens": 160,
         "decode_tokens_per_second": [
-          152.29417936047795,
-          175.33223636991778,
-          173.72802790761347
+          109.39774517420356,
+          176.96279776688607,
+          180.21538085719544
         ]
       },
       "long": {
         "prompt_tokens": 5464,
         "output_tokens": 160,
         "end_to_end_seconds": [
-          39.77
+          37.95
         ]
       },
-      "profile": "offload_mtp"
+      "profile": "offload_mtp",
+      "run_conditions": {
+        "measurement_window": "exclusive FreeToken replay",
+        "concurrent_validation_requests": false,
+        "raw_replay_sha256": "145e8886527ccb5d2a49ffe1e08ea1f1af404b3441c84b564a0420d46561d3a3",
+        "moe_strategy": "offload"
+      }
     },
     {
       "name": "FreeToken fused + MTP",
@@ -99,6 +115,12 @@
         "end_to_end_seconds": [
           2.42
         ]
+      },
+      "run_conditions": {
+        "measurement_window": "exclusive FreeToken replay",
+        "concurrent_validation_requests": false,
+        "raw_replay_sha256": "13768a54c7028724a438b605eb256430b02eec6bd74e988aa4938dc7762bbedc",
+        "moe_strategy": "fused"
       }
     }
   ],
@@ -117,8 +139,9 @@
     "other_shards_drive": "WD Red Plus 8 TB SATA HDD"
   },
   "measurement_conditions": {
-    "short_note": "The historical offload run may include concurrent validation traffic.",
-    "long_note": "The historical 39.77 s offload run overlapped another validation request.",
-    "isolated_wall_time_comparison": false
+    "short_note": "Each FreeToken profile ran in a separate, isolated replay.",
+    "long_note": "Elapsed time includes prompt processing and generation of 160 tokens.",
+    "freetoken_traffic": "exclusive",
+    "long_repetitions_per_profile": 1
   }
 }
