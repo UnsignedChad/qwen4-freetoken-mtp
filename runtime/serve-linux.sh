@@ -5,6 +5,7 @@ usage() {
   echo "Usage: $0 llama|llama-baseline INSTALL_DIR FIRST_GGUF API_KEY_FILE [VISION_GGUF]"
   echo "       $0 freetoken INSTALL_DIR FIRST_GGUF API_KEY_FILE MTP_GGUF"
   echo "       $0 freetoken-fused INSTALL_DIR FIRST_GGUF API_KEY_FILE MTP_GGUF VISION_GGUF"
+  echo "       $0 freetoken-dflash2 INSTALL_DIR FIRST_GGUF API_KEY_FILE DFLASH2_DIR VISION_GGUF"
 }
 if [[ ${1:-} == --help ]]; then usage; exit 0; fi
 if (( $# < 4 )); then usage >&2; exit 2; fi
@@ -31,20 +32,33 @@ case "$engine" in
       --threads "${CPU_THREADS:-4}" --fit on --fit-target 640 --batch-size 512 --ubatch-size 128 \
       "${speculation[@]}" --jinja --metrics --offline --no-webui "${vision[@]}"
     ;;
-  freetoken|freetoken-fused)
-    case "$engine:$#" in freetoken:5|freetoken-fused:6) ;; *) usage >&2; exit 2 ;; esac
-    steps=${MTP_STEPS:-3}
-    [[ $steps =~ ^(0|[1-9][0-9]*)$ ]] || { echo "MTP_STEPS must be a nonnegative integer." >&2; exit 2; }
+  freetoken|freetoken-fused|freetoken-dflash2)
+    case "$engine:$#" in freetoken:5|freetoken-fused:6|freetoken-dflash2:6) ;; *) usage >&2; exit 2 ;; esac
     speculation=()
-    if [[ $steps != 0 ]]; then
+    if [[ $engine == freetoken-dflash2 ]]; then
       draft=$(realpath -- "$5")
-      [[ -r $draft ]] || { echo "Expected a readable MTP GGUF." >&2; exit 1; }
-      speculation=(--speculative-algorithm mtp --speculative-num-steps "$steps" --speculative-draft-model-path "$draft")
+      for file in config.json model.safetensors; do
+        [[ -f "$draft/$file" && -r "$draft/$file" ]] || { echo "Missing or unreadable DFlash2 file: $draft/$file" >&2; exit 1; }
+      done
+      export FREETOKEN_QWEN4_DFLASH_FEATURES=${FREETOKEN_QWEN4_DFLASH_FEATURES:-attention}
+      case "$FREETOKEN_QWEN4_DFLASH_FEATURES" in
+        attention|mean) ;;
+        *) echo "FREETOKEN_QWEN4_DFLASH_FEATURES must be attention or mean." >&2; exit 2 ;;
+      esac
+      speculation=(--speculative-algorithm dflash --speculative-draft-model-path "$draft")
+    else
+      steps=${MTP_STEPS:-3}
+      [[ $steps =~ ^(0|[1-9][0-9]*)$ ]] || { echo "MTP_STEPS must be a nonnegative integer." >&2; exit 2; }
+      if [[ $steps != 0 ]]; then
+        draft=$(realpath -- "$5")
+        [[ -r $draft ]] || { echo "Expected a readable MTP GGUF." >&2; exit 1; }
+        speculation=(--speculative-algorithm mtp --speculative-num-steps "$steps" --speculative-draft-model-path "$draft")
+      fi
+      export FREETOKEN_QWEN4_MTP_HIDDEN_RMS=full
     fi
     IFS= read -r FREETOKEN_API_KEY < "$key_file" || [[ -n ${FREETOKEN_API_KEY:-} ]]
     [[ -n ${FREETOKEN_API_KEY:-} ]] || { echo "The first key-file line must contain a key." >&2; exit 1; }
     export FREETOKEN_API_KEY
-    export FREETOKEN_QWEN4_MTP_HIDDEN_RMS=full
     export PYTHONPATH="$install_dir/freetoken-src/python"
     export CUDA_HOME="${CUDA_HOME:-/usr/local/cuda}"
     export PATH="$install_dir/venv/bin:$CUDA_HOME/bin:$PATH"
@@ -54,19 +68,34 @@ case "$engine" in
     ctx=${CTX_SIZE:-8192}
     chunk=${PREFILL_CHUNK:-256}
     model_flags=(--moe-strategy offload --text-model-only --memory-ratio 0.87)
-    if [[ $engine == freetoken-fused ]]; then
+    if [[ $engine != freetoken ]]; then
       ctx=${CTX_SIZE:-57344}
       chunk=${PREFILL_CHUNK:-1024}
       projector=$(realpath -- "$6")
       [[ -r $projector ]] || { echo "Expected a readable vision GGUF." >&2; exit 1; }
-      model_flags=(--moe-strategy fused --mmproj "$projector" --mm-encoder-weights host --memory-ratio 0.91)
+      model_flags=(--moe-strategy fused --mmproj "$projector" --mm-encoder-weights host)
+      memory_ratio=0.91
+      if [[ $engine == freetoken-fused ]]; then
+        case "${KV_CACHE_DTYPE:-auto}" in
+          auto) ;;
+          int8_per_token_head)
+            model_flags+=(--kv-cache-dtype int8_per_token_head)
+            memory_ratio=0.98
+            ;;
+          *) echo "KV_CACHE_DTYPE must be auto or int8_per_token_head." >&2; exit 2 ;;
+        esac
+      fi
+      model_flags+=(--memory-ratio "$memory_ratio")
     fi
-    [[ $ctx =~ ^[1-9][0-9]*$ && $chunk =~ ^[1-9][0-9]*$ ]] && (( chunk <= ctx )) || {
-      echo "CTX_SIZE and PREFILL_CHUNK must be positive integers, with the chunk at most the context size." >&2
+    kv_tokens=$ctx
+    if [[ $engine == freetoken-fused ]]; then kv_tokens=${KV_TOKENS:-$ctx}; fi
+    [[ $ctx =~ ^[1-9][0-9]*$ && $kv_tokens =~ ^[1-9][0-9]*$ && $chunk =~ ^[1-9][0-9]*$ ]] &&
+      (( chunk <= kv_tokens && kv_tokens <= ctx )) || {
+      echo "Expected positive integers with PREFILL_CHUNK <= KV allocation <= CTX_SIZE." >&2
       exit 2
     }
     exec "$install_dir/venv/bin/ft" serve --model "$model" --served-model-name qwen4-35b-a3b \
-      --host 127.0.0.1 --port "$port" --max-seq-len-override "$ctx" --num-tokens "$ctx" \
+      --host 127.0.0.1 --port "$port" --max-seq-len-override "$ctx" --num-tokens "$kv_tokens" \
       --max-running-requests 1 --max-prefill-length "$chunk" "${model_flags[@]}" \
       --ple-backend disk --cuda-graph-max-bs 1 \
       "${speculation[@]}" \

@@ -3,7 +3,7 @@ set -euo pipefail
 
 usage() {
   echo "Usage: $0 llama INSTALL_DIR"
-  echo "       $0 freetoken INSTALL_DIR QWEN4_PATCH"
+  echo "       $0 freetoken INSTALL_DIR QWEN4_PATCH [DFLASH2_PATCH]"
 }
 
 if [[ ${1:-} == --help ]]; then usage; exit 0; fi
@@ -53,8 +53,12 @@ case "$engine" in
     "$install_dir/llama-b12973/llama-server" --version
     ;;
   freetoken)
-    (( $# == 3 )) || { usage >&2; exit 2; }
-    patch=$(realpath -- "$3")
+    (( $# == 3 || $# == 4 )) || { usage >&2; exit 2; }
+    patches=("$(realpath -e -- "$3")")
+    if (( $# == 4 )); then patches+=("$(realpath -e -- "$4")"); fi
+    for patch in "${patches[@]}"; do
+      [[ -f $patch && -r $patch ]] || { echo "Expected readable patch files." >&2; exit 1; }
+    done
     commit=bd210ed115744c02e7d4f96d61b1e4b8b34278c1
     src="$install_dir/freetoken-src"
     runtime='freetoken-0.2.3+gbd210ed11-cp312-cp312-linux_x86_64.whl'
@@ -73,11 +77,13 @@ case "$engine" in
       git -C "$src" checkout -q --detach FETCH_HEAD
     fi
     [[ $(git -C "$src" rev-parse HEAD) == "$commit" ]] || { echo "Unexpected FreeToken revision in the install directory." >&2; exit 1; }
-    if git -C "$src" apply --check "$patch" 2>/dev/null; then
-      git -C "$src" apply "$patch"
-    else
-      git -C "$src" apply --reverse --check "$patch" || { echo "Patch does not match the checkout." >&2; exit 1; }
-    fi
+    for patch in "${patches[@]}"; do
+      if git -C "$src" apply --check "$patch" 2>/dev/null; then
+        git -C "$src" apply "$patch"
+      else
+        git -C "$src" apply --reverse --check "$patch" || { echo "Patch does not match the checkout: $patch" >&2; exit 1; }
+      fi
+    done
     export UV_CACHE_DIR="$install_dir/cache/uv"
     if [[ ! -x "$install_dir/venv/bin/python" ]]; then uv venv --python "$python_bin" "$install_dir/venv"; fi
     uv pip install --python "$install_dir/venv/bin/python" --default-index https://pypi.org/simple \

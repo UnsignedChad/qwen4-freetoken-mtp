@@ -1,8 +1,26 @@
 # Qwen4-35B-A3B on one RTX 3090
 
-This repository packages a Qwen4 port of FreeToken, a Linux setup for multi-token prediction (MTP), and a small inference benchmark. The port loads the released Qwen4 tokenizer, both Unsloth UD-IQ4_XS GGUF shards, and the separate Q8_0 MTP head. The draft proposes tokens and the target model verifies them. A second launcher uses llama.cpp with the same target weights and its embedded draft head.
+This repository packages a Qwen4 port of FreeToken, Linux launch profiles for DFlash2 and multi-token prediction (MTP), and benchmarks on one RTX 3090. All profiles use the Unsloth UD-IQ4_XS GGUF target. FreeToken can verify predictions from the Q8_0 MTP head or the separately trained RadixArk DFlash2 draft. The llama.cpp profiles use the same weights and can use the embedded MTP head.
 
-![Benchmark of short-prompt decode speed and long-prompt wall time on an RTX 3090](benchmarks/qwen4-rtx3090.png)
+![RTX 3090 benchmark comparing llama.cpp, FreeToken MTP and DFlash2 with long-context MTP results](benchmarks/qwen4-methods-comparison.png)
+
+- **DFlash2 at a 57,344-token context.** Capturing the target's learned attention inputs raised median replay decode from 203.2 to **251.3 tokens/s**. In a separate streaming test, a warmed 160-token reply took **0.78 s** with learned inputs, versus **1.05 s** with two-step MTP. All image, streamed tool, and 51K recall checks passed.
+- **MTP with an INT8 KV cache.** The 131,072-token profile finished two follow-ups in **0.77 s** and **1.51 s**. The highest passing profile reserved **188,416 tokens** and answered correctly with **187,504 actual input tokens** on the third turn. Prefill ran out of VRAM in the separate 204,800-token trial.
+
+[Setup instructions](runtime/README.md) · [DFlash2 and context benchmark methods](benchmarks/DFLASH2.md) · [DFlash2 detail graphic](benchmarks/dflash2-rtx3090.png) · [Original four-profile graphic](benchmarks/qwen4-rtx3090.png)
+
+## Choose a launch profile
+
+| Method | Launcher | What the comparison measures |
+| --- | --- | --- |
+| llama.cpp without speculation | `llama-baseline` | 57,344-token baseline |
+| llama.cpp with embedded MTP | `llama` | 57,344 tokens with three draft steps |
+| FreeToken with expert offload and MTP | `freetoken` | 8,192 tokens with three draft steps |
+| FreeToken with fused experts | `freetoken-fused` | 57,344 tokens with `MTP_STEPS=0`, `2`, `3`, or `4`. Use `-` in the draft path position for step 0. |
+| FreeToken DFlash2, mean or learned features | `freetoken-dflash2` | 57,344 tokens and seven draft proposals, with `FREETOKEN_QWEN4_DFLASH_FEATURES=mean` or `attention` |
+| FreeToken MTP with INT8 KV | `freetoken-fused` | Two-step MTP with 131,072- and 188,416-token KV allocations |
+
+The setup guide includes the model downloads and launch commands for every profile. The graphics use the [original replay records](benchmarks/observations.json) and the [matched tuning and context records](benchmarks/dflash2-results.json). Run `python3 benchmarks/generate_all_methods_figure.py` to rebuild the comparison.
 
 ## The test computer
 
@@ -18,10 +36,10 @@ This repository packages a Qwen4 port of FreeToken, a Linux setup for multi-toke
 
 Storage placement is part of the method. In the 8K FreeToken offload profile, the engine reads the table on demand and initializes a routed expert bank of about 16.25 GiB in host RAM. The 57K fused profile places the target's 16.2 GiB expert bank on the GPU, places the vision projector weights in host memory, and reserves approximately 1.13 GiB for its KV cache. The input prompt, the OS file cache, and which weights are resident when a request starts can all affect wall time.
 
-## Reproduce the setup
+## Reproduce the initial MTP comparison
 
 1. Follow the [Linux install and launch instructions](runtime/README.md) to fetch pinned model and runtime artifacts. Check the model files against the [SHA-256 list](runtime/model-files.sha256).
-2. Choose one profile per server run. `llama-baseline` and `llama` differ only in the native draft settings. Both FreeToken profiles use the external Q8_0 head, three MTP steps and one request slot. The offload profile uses a 256-token prefill chunk and an 8,192-token context. The fused profile uses a 1,024-token prefill chunk and a 57,344-token context. The two llama.cpp profiles also use a 57,344-token context.
+2. Choose one profile per server run. `llama-baseline` and `llama` differ only in the native draft settings. The two FreeToken profiles in this comparison use the external Q8_0 head, three MTP steps and one request slot. The offload profile uses a 256-token prefill chunk and an 8,192-token context. The fused profile uses a 1,024-token prefill chunk and a 57,344-token context. The two llama.cpp profiles also use a 57,344-token context.
 3. With the server running, use the following command at the repository root. Keep other clients disconnected for an isolated repetition. The two warmups check arithmetic and a tool call. The timed inputs are a short coding request repeated three times, then a synthetic long request.
 
 ```bash
@@ -31,7 +49,9 @@ python3 benchmarks/replay.py --port 8080 --model qwen4-35b-a3b \
 
 For the chart alone, install Matplotlib and run `python3 benchmarks/generate_figure.py`. This reads the [public measurements and conditions](benchmarks/public-benchmark.json) and regenerates the PNG without a GPU.
 
-## What we measured
+## Initial MTP measurements
+
+[Figure comparing llama.cpp and FreeToken MTP](benchmarks/qwen4-rtx3090.png)
 
 Requests used greedy decoding, thinking disabled and a 160-token output cap. “Decode” is the engine's generation-phase counter. “Wall time” is client elapsed time through receipt of the entire reply, including prompt processing and any waiting.
 

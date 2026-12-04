@@ -7,6 +7,15 @@ git apply --check freetoken-qwen4-public.patch
 git apply freetoken-qwen4-public.patch
 ```
 
+Apply [the DFlash2 extension](freetoken-qwen4-dflash2.patch) after the base Qwen4 patch. It adds causal sliding-window attention for the released draft, recognizes its explicit tap list when target depth is unset, adds optional capture of the learned attention inputs, and tests both attention modes against a gathered reference on CUDA. The six modified Python files carry dated modification notices. The extension uses the same Apache 2.0 terms as the base.
+
+```sh
+git apply --check freetoken-qwen4-dflash2.patch
+git apply freetoken-qwen4-dflash2.patch
+```
+
+SHA-256 of the extension patch is `76935036a5b1034642f64e2472199f8a02a04ad93ade571a693f4e28608bbf45`. Its six executable modules and tests are AST-equivalent to the tested source, with the publication notices added.
+
 ## Copyright and source
 
 - **FreeToken.** Copyright 2026 FreeToken Authors. The inherited source and documentation in this patch come from FlashML-org/FreeToken and are distributed under Apache License 2.0. The publication patch identifies the files changed for this port. [Pinned FreeToken source](https://github.com/FlashML-org/FreeToken/tree/bd210ed115744c02e7d4f96d61b1e4b8b34278c1) · [FreeToken license and copyright](https://github.com/FlashML-org/FreeToken/blob/bd210ed115744c02e7d4f96d61b1e4b8b34278c1/LICENSE)
@@ -14,6 +23,8 @@ git apply freetoken-qwen4-public.patch
 - **Inherited parser attribution.** FreeToken's `python/freetoken/server/function_call_parser.py` credits its adaptation from LightLLM. The inherited source header reads “Copyright 2025 ModelTC Team” and “Copyright 2023-2024 SGLang Team” and specifies Apache License 2.0. The publication patch retains that header. The pinned FreeToken source is the version used here. [Pinned parser source and notices](https://github.com/FlashML-org/FreeToken/blob/bd210ed115744c02e7d4f96d61b1e4b8b34278c1/python/freetoken/server/function_call_parser.py)
 
 The GGUF format and MTP normalization references in the port's documentation link to upstream implementations. The corresponding GGUF weights, executable binaries and upstream inference engines are separate downloads. [Unsloth GGUF release](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/baa46a43ed24a6d0a8f058087cab2cae7f4e84cd) · [SGLang MTP](https://github.com/sgl-project/sglang/blob/b69214f35e86050e9e7663fefb0836c2b630b323/python/sglang/srt/models/qwen4_exp_mtp.py) · [vLLM MTP](https://github.com/vllm-project/vllm/blob/dae9b505a388eb8ba63e7304ce0dc82ba9e1ed14/vllm/models/qwen4_exp/nvidia/mtp.py) · [llama.cpp b12973](https://github.com/ggml-org/llama.cpp/blob/b12973/src/models/qwen4exp.cpp)
+
+RadixArk released the matching BF16 DFlash2 draft. The SGLang Qwen4 implementation describes the attention capture point, and the SpecForge training documentation defines the draft's causal window. The extension modifies FreeToken's existing attention and capture paths. The draft download remains separate. [Pinned RadixArk draft](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2/tree/cb9d9b21871526620506c9a6fb4d3f5ffff1bdc7) · [SGLang attention capture](https://github.com/sgl-project/sglang/blob/b69214f35e86050e9e7663fefb0836c2b630b323/python/sglang/srt/models/qwen4_exp.py#L1968-L1984) · [SpecForge attention semantics](https://github.com/sgl-project/SpecForge/blob/main/docs/sections/basic_usage/training.md)
 
 ## License files and verification
 

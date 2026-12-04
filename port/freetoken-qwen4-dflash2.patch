@@ -1,0 +1,236 @@
+diff --git a/python/freetoken/kernel/triton/dflash.py b/python/freetoken/kernel/triton/dflash.py
+index c39e593..dc2b86c 100644
+--- a/python/freetoken/kernel/triton/dflash.py
++++ b/python/freetoken/kernel/triton/dflash.py
+@@ -1,3 +1,4 @@
++# Modified for the KennedyTech Qwen4 DFlash2 port on 2026-12-04.
+ """Triton kernels of the DFlash 2 draft block: attention over the per-request KV ring, and the grouped 2-tap convolution."""
+ 
+ from __future__ import annotations
+@@ -14,6 +15,7 @@ def _ring_attn_split_kernel(
+     layer, num_rows, ring_len, window, scale,
+     NUM_KV_HEADS: tl.constexpr, GROUP: tl.constexpr, BLOCK: tl.constexpr, HEAD_DIM: tl.constexpr,
+     BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr, KEYS_PER_SPLIT: tl.constexpr,
++    CAUSAL: tl.constexpr,
+ ):
+     pid = tl.program_id(0)
+     split = tl.program_id(1)
+@@ -47,6 +49,8 @@ def _ring_attn_split_kernel(
+         k = tl.load(k_ptr + kv_off[:, None] + d[None, :], mask=s_ok[:, None], other=0.0)
+         qk = tl.dot(q, tl.trans(k)) * scale
+         keep = s_ok[None, :] & (pos[None, :] >= lo[:, None])
++        if CAUSAL:
++            keep &= pos[None, :] <= (start + j)[:, None]
+         qk = tl.where(keep, qk, float("-inf"))
+         m_new = tl.maximum(m_i, tl.max(qk, axis=1))
+         p = tl.exp(qk - m_new[:, None])
+@@ -101,10 +105,11 @@ def ring_attention_workspace(max_bs: int, block: int, num_heads: int, num_kv_hea
+     return torch.empty(parts, head_dim, **f32), torch.empty(parts, **f32), torch.empty(parts, **f32)
+ 
+ 
+-def ring_attention(q, ring_k, ring_v, layer: int, rows, starts, window: int, scale: float, workspace) -> torch.Tensor:
+-    """Non-causal block attention of ``[bs*block, heads*head_dim]`` queries over a ``[layers, rows, ring_len, kv_heads, head_dim]`` KV ring.
++def ring_attention(q, ring_k, ring_v, layer: int, rows, starts, window: int, scale: float, workspace, *, causal: bool = False) -> torch.Tensor:
++    """Block attention of ``[bs*block, heads*head_dim]`` queries over a ``[layers, rows, ring_len, kv_heads, head_dim]`` KV ring.
+ 
+     The ring holds position ``p`` at slot ``p % ring_len``; the block occupies ``start .. start+block-1`` and the window behind it the rest.
++    In causal mode each query stops at its own position inside that block.
+     """
+     ring_len, num_kv_heads, head_dim = ring_k.shape[2:]
+     bs = starts.shape[0]
+@@ -116,7 +121,7 @@ def ring_attention(q, ring_k, ring_v, layer: int, rows, starts, window: int, sca
+         q, ring_k, ring_v, rows, starts, part_o, part_m, part_l,
+         layer, ring_k.shape[1], ring_len, window, scale,
+         NUM_KV_HEADS=num_kv_heads, GROUP=group, BLOCK=block, HEAD_DIM=head_dim,
+-        BLOCK_M=block_m, BLOCK_N=_BLOCK_N, KEYS_PER_SPLIT=_KEYS_PER_SPLIT, num_warps=4,
++        BLOCK_M=block_m, BLOCK_N=_BLOCK_N, KEYS_PER_SPLIT=_KEYS_PER_SPLIT, CAUSAL=causal, num_warps=4,
+     )
+     _ring_attn_merge_kernel[(bs * num_kv_heads, group * block)](
+         part_o, part_m, part_l, out, num_splits,
+diff --git a/python/freetoken/models/dflash/config.py b/python/freetoken/models/dflash/config.py
+index f962a70..6825352 100644
+--- a/python/freetoken/models/dflash/config.py
++++ b/python/freetoken/models/dflash/config.py
+@@ -1,3 +1,4 @@
++# Modified for the KennedyTech Qwen4 DFlash2 port on 2026-12-04.
+ from __future__ import annotations
+ 
+ from dataclasses import dataclass
+@@ -27,10 +28,11 @@ class DFlashDraftConfig:
+     conv_group_size: int
+     # the target's depth; None when the checkpoint (a GGUF) does not record it
+     num_target_layers: int | None
++    causal: bool = False
+ 
+ 
+ def parse_config(hf_config: Any, *, allow_unknown_depth: bool = False) -> DFlashDraftConfig:
+-    """The draft's ``config.json``; only the DFlash 2 shape (non-causal, all sliding, conv + selector, default rope) is served. ``allow_unknown_depth`` is for GGUF metadata, which does not record the target depth."""
++    """Read the DFlash 2 config for uniformly sliding attention and the convolutional selector."""
+     archs = list(getattr(hf_config, "architectures", None) or [])
+     if archs != ["DFlash2DraftModel"]:
+         raise ValueError(f"expected a DFlash2DraftModel checkpoint, got architectures {archs}")
+@@ -40,8 +42,9 @@ def parse_config(hf_config: Any, *, allow_unknown_depth: bool = False) -> DFlash
+     missing = [key for key in ("block_size", "target_layer_ids", "mask_token_id", "selector_top_k", "conv_group_size") if key not in dc]
+     if missing:
+         raise ValueError(f"dflash_config lacks {missing}")
+-    if getattr(hf_config, "is_causal", False):
+-        raise ValueError("only non-causal (is_causal false) DFlash drafts are supported")
++    causal = getattr(hf_config, "is_causal", False)
++    if not isinstance(causal, bool):
++        raise ValueError("DFlash draft is_causal must be a boolean")
+     types = set(getattr(hf_config, "layer_types", None) or ["full_attention"])
+     # the ring holds one window; a full-attention draft has no bound
+     if types != {"sliding_attention"}:
+@@ -101,4 +104,5 @@ def parse_config(hf_config: Any, *, allow_unknown_depth: bool = False) -> DFlash
+         conv_kernel_size=int(dc["conv_kernel_size"]),
+         conv_group_size=group,
+         num_target_layers=num_target_layers,
++        causal=causal,
+     )
+diff --git a/python/freetoken/models/dflash/model.py b/python/freetoken/models/dflash/model.py
+index 6e8a392..66f8345 100644
+--- a/python/freetoken/models/dflash/model.py
++++ b/python/freetoken/models/dflash/model.py
+@@ -1,3 +1,4 @@
++# Modified for the KennedyTech Qwen4 DFlash2 port on 2026-12-04.
+ """DFlash 2 draft (block-diffusion drafter + candidate-path selector), after sglang ``models/dflash.py`` and ``speculative/dflash_worker_v2.py``.
+ 
+ One forward drafts the block ``[bonus, mask x k]`` at positions ``C .. C+k``; the target ``lm_head`` gives top-K candidates per slot and a low-rank selector walks one path through them.
+@@ -206,7 +207,10 @@ class DFlash2DraftModel(BaseOP):
+                 k_norms=self._k_norms, cos_sin=dflash_ring.cos_sin, positions=positions, rows=token_rows,
+                 ring_k=dflash_ring.k, ring_v=dflash_ring.v, layer0=i, eps=c.rms_norm_eps,
+             )
+-            o = attn.o_proj.forward(ring_attention(q, dflash_ring.k, dflash_ring.v, i, rows, starts, c.window, scale, dflash_ring.workspace))
++            o = attn.o_proj.forward(ring_attention(
++                q, dflash_ring.k, dflash_ring.v, i, rows, starts, c.window, scale,
++                dflash_ring.workspace, causal=c.causal,
++            ))
+             o = layer.attention_conv.finish(o, conv, block)
+             h, residual = layer.post_attention_layernorm.forward(o, residual)
+             h, conv = layer.mlp_conv.prepare(h, block)
+diff --git a/python/freetoken/models/qwen4_exp/model.py b/python/freetoken/models/qwen4_exp/model.py
+index e4e7570..10a4313 100644
+--- a/python/freetoken/models/qwen4_exp/model.py
++++ b/python/freetoken/models/qwen4_exp/model.py
+@@ -1,3 +1,4 @@
++# Modified for the KennedyTech Qwen4 DFlash2 port on 2026-12-04.
+ """Qwen3.8-Flash-Next decoder stack (text-only).
+ 
+ The residual state is ``R [T, hc_count*hidden]`` end to end: the embedding is repeated over the
+@@ -15,6 +16,8 @@ immediate combine::
+ 
+ from __future__ import annotations
+ 
++import os
++
+ from typing import TYPE_CHECKING, List
+ 
+ import torch
+@@ -75,10 +78,12 @@ class Qwen4ExpDecoderLayer(BaseOP):
+         )
+ 
+     @nvtx_annotate("Layer_{}", layer_id_field="_layer_id")
+-    def forward(self, hidden: torch.Tensor, batch: Batch) -> torch.Tensor:
++    def forward(self, hidden: torch.Tensor, batch: Batch, *, capture_attention_input: bool = False) -> torch.Tensor:
+         if self.ple is not None:
+             hidden = hidden + self.ple.forward(hidden, batch)
+         block_input, inject = self.attn_hyper_connection.mix(hidden)
++        if capture_attention_input:
++            batch.features.layer_output(self._layer_id - 1, block_input)
+         if self._is_linear:
+             block_output = self.linear_attn.forward(block_input)
+         else:
+@@ -91,6 +96,7 @@ class Qwen4ExpDecoderLayer(BaseOP):
+ class Qwen4ExpModel(BaseOP):
+     def __init__(self, config: ModelConfig, *, prefix: str = "model") -> None:
+         self.hc_count = config.qwen4_args.hc_count
++        self._capture_attention_inputs = os.environ.get("FREETOKEN_QWEN4_DFLASH_FEATURES") == "attention"
+         self.embed_tokens = VocabParallelEmbedding(
+             num_embeddings=config.vocab_size,
+             embedding_dim=config.hidden_size,
+@@ -125,8 +131,10 @@ class Qwen4ExpModel(BaseOP):
+         features = batch.features
+         wanted = features.wanted_layers if features is not None else ()
+         for i, layer in enumerate(self.layers.op_list):
+-            hidden = layer.forward(hidden, batch)
+-            if i in wanted:
++            hidden = layer.forward(
++                hidden, batch, capture_attention_input=self._capture_attention_inputs and i - 1 in wanted,
++            )
++            if not self._capture_attention_inputs and i in wanted:
+                 features.layer_output(i, hidden, num_streams=self.hc_count)
+         if meta is not None and meta.is_verify:
+             # the commit rolls the context by the accepted rows only
+diff --git a/python/freetoken/spec/dflash/proposer.py b/python/freetoken/spec/dflash/proposer.py
+index 1402980..c323083 100644
+--- a/python/freetoken/spec/dflash/proposer.py
++++ b/python/freetoken/spec/dflash/proposer.py
+@@ -1,3 +1,4 @@
++# Modified for the KennedyTech Qwen4 DFlash2 port on 2026-12-04.
+ """DFlashProposer: drafts one block of k tokens per step with a DFlash 2 draft over the target's tapped layer outputs.
+ 
+ The draft's context rows live in a per-table-row K/V ring (positions ``p % R``) that the prefill and every verify extend from the target's features; on a hybrid target the same rows also go to a window on the GDN slots, so a prefix-cache hit restores them and the ring is rebuilt from the window.
+@@ -125,7 +126,12 @@ class DFlashProposer(Proposer):
+         path = config.speculative_draft_model_path
+         if is_gguf_path(path):
+             return _load_attr(module, "parse_gguf_config")(path)
+-        return _load_attr(module, "parse_config")(cached_load_hf_config(path))
++        # The released Qwen4 draft supplies explicit taps but sets num_target_layers to null.
++        # adjust_config checks every tap and the draft's vocabulary against the loaded target.
++        qwen4 = config.hf_config.architectures[0] in {
++            "Qwen4MoeForConditionalGeneration", "Qwen4ExpGGUFForCausalLM",
++        }
++        return _load_attr(module, "parse_config")(cached_load_hf_config(path), allow_unknown_depth=qwen4)
+ 
+     @classmethod
+     def budget(cls, config) -> tuple[int, int]:
+diff --git a/tests/kernels/test_dflash.py b/tests/kernels/test_dflash.py
+index 05374bc..a075bd0 100644
+--- a/tests/kernels/test_dflash.py
++++ b/tests/kernels/test_dflash.py
+@@ -1,3 +1,4 @@
++# Modified for the KennedyTech Qwen4 DFlash2 port on 2026-12-04.
+ """The DFlash 2 ring attention against a gathered torch reference, and the selector walk on a cdf that ends below 1; the other kernels are checked through the draft forward in tests/models/dflash/test_draft.py."""
+ 
+ from __future__ import annotations
+@@ -13,8 +14,8 @@ HEADS, KV_HEADS, HEAD_DIM, WINDOW = 8, 2, 128, 2048
+ RING = WINDOW + 64
+ 
+ 
+-def _ref_ring_attention(q, ring_k, ring_v, layer, rows, starts, block, scale):
+-    """Gather every position a block query may see, then an explicit-mask softmax: non-causal over the block, a window behind it, nothing before position 0."""
++def _ref_ring_attention(q, ring_k, ring_v, layer, rows, starts, block, scale, causal):
++    """Gather candidate keys, then apply an explicit sliding and optionally causal mask."""
+     group, n = HEADS // KV_HEADS, WINDOW - 1 + block
+     t = torch.arange(n, device=DEV)
+     j = torch.arange(block, device=DEV)
+@@ -26,14 +27,17 @@ def _ref_ring_attention(q, ring_k, ring_v, layer, rows, starts, block, scale):
+         qb = q[b * block : (b + 1) * block].float().view(block, HEADS, HEAD_DIM)
+         scores = torch.einsum("jhd,nhd->jhn", qb, k) * scale
+         keep = (t[None, :] >= j[:, None]) & (pos >= 0)[None, :]
++        if causal:
++            keep &= t[None, :] <= (WINDOW - 1 + j)[:, None]
+         probs = torch.softmax(scores.masked_fill(~keep[:, None, :], float("-inf")), dim=-1)
+         outs.append(torch.einsum("jhn,nhd->jhd", probs, v).reshape(block, HEADS * HEAD_DIM))
+     return torch.cat(outs)
+ 
+ 
+ @pytest.mark.parametrize("block", [4, 8])
++@pytest.mark.parametrize("causal", [False, True])
+ @pytest.mark.parametrize("starts, rows", [([5000, 3], [2, 0]), ([10, 2500], [1, 2]), ([70000], [0])])
+-def test_ring_attention_matches_gathered_reference(block, starts, rows):
++def test_ring_attention_matches_gathered_reference(block, causal, starts, rows):
+     """Sequences shorter than the window, wrapped rings and a block at the very start all see the same keys as the reference."""
+     from freetoken.kernel.triton.dflash import ring_attention, ring_attention_workspace
+ 
+@@ -51,8 +55,8 @@ def test_ring_attention_matches_gathered_reference(block, starts, rows):
+     q = torch.randn(len(starts) * block, HEADS * HEAD_DIM, device=DEV, dtype=torch.bfloat16)
+     scale = HEAD_DIM**-0.5
+ 
+-    got = ring_attention(q, ring_k, ring_v, 1, rows_t, starts_t, WINDOW, scale, workspace)
+-    want = _ref_ring_attention(q, ring_k, ring_v, 1, rows_t, starts_t, block, scale)
++    got = ring_attention(q, ring_k, ring_v, 1, rows_t, starts_t, WINDOW, scale, workspace, causal=causal)
++    want = _ref_ring_attention(q, ring_k, ring_v, 1, rows_t, starts_t, block, scale, causal)
+ 
+     assert got.dtype == q.dtype
+     torch.testing.assert_close(got.float(), want, atol=1e-2, rtol=1e-2)

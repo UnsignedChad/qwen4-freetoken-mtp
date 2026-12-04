@@ -6,6 +6,7 @@ import ast
 import hashlib
 import http.client
 import json
+import random
 import re
 import statistics
 import sys
@@ -163,7 +164,7 @@ def run(args, key):
     accepted = sum(r["draft_accepted"] or 0 for r in rows)
     if args.draft_steps and (not accepted or proposed % args.draft_steps):
         raise ValueError("draft counts do not represent completed fixed-depth verify iterations")
-    return {
+    result = {
         "config": {"steps": args.draft_steps, "prefill_chunk": args.prefill_chunk, "round": args.round},
         "public_replay": measured, "cold_prefill": cold, "warm_response": warm,
         "ordinary_text": prose, "functional_code": code,
@@ -179,6 +180,37 @@ def run(args, key):
             "accepted_per_verify": accepted * args.draft_steps / proposed if proposed else None,
         },
     }
+    if args.long_prefix_check:
+        result["long_context"] = long_prefix_check(args, key)
+    return result
+
+
+def long_prefix_check(args, key):
+    rng = random.Random(92377)
+    rows = ["This is a synthetic fleet inspection ledger. All values are fictitious. Read the ledger and answer the final question."]
+    sites = ("Marlin", "Juniper", "Tulip", "Maple", "Topaz", "Quartz", "Violet", "Zinnia")
+    parts = ("drive belt", "outer pump", "rear coupling", "transfer valve", "intake gate", "support rail")
+    # 1,479 rows produced 51,506 served prompt tokens with the pinned Qwen4 tokenizer.
+    for i in range(1479):
+        if i == 1479 // 2:
+            rows.append("The sole shipment labeled PILOT-COBALT has inspection receipt RVK-739184. All other receipt entries are routine.")
+        rows.append(f"Inspection {i+1:05d} at {rng.choice(sites)} outpost: technician checked the "
+                    f"{rng.choice(parts)}; routine receipt {rng.randrange(100000,990000)}. Status recorded as stable.")
+    prefix = "\n".join(rows)
+    cases = [
+        ("cold", "What is the inspection receipt for the shipment labeled PILOT-COBALT? Return only the exact receipt."),
+        ("cached", "The prior query concerned the same ledger. Re-read the receipt for the unique "
+         "PILOT-COBALT shipment and respond only with that identifier."),
+    ]
+    checks = {}
+    for name, query in cases:
+        text, row = stream(args, key, "long-" + name, prefix + "\n" + query, 64)
+        if not 48000 <= row["prompt"] <= 55000 or "RVK-739184" not in text:
+            raise ValueError(f"{name} long-prefix recall failed")
+        if (name == "cached" and row["cached"] <= row["prompt"] // 2) or (name == "cold" and row["cached"] > 64):
+            raise ValueError(f"{name} long-prefix input did not have the expected cache state")
+        checks[name] = {**row, "correct": True}
+    return checks
 
 
 def main():
@@ -194,6 +226,8 @@ def main():
     parser.add_argument("--prefill-chunk", type=int, required=True, help="server prefill length")
     parser.add_argument("--round", type=int, default=1, help="matched trial ID for fresh long inputs")
     parser.add_argument("--output", type=Path, help="result JSON file (default stdout)")
+    parser.add_argument("--long-prefix-check", action="store_true",
+                        help="include the finalist 51K cold and cached-prefix recall pair")
     args = parser.parse_args()
     if not 1 <= args.port <= 65535 or args.draft_steps < 0 or min(args.prefill_chunk, args.round) < 1:
         parser.error("invalid port, draft steps, prefill length or round")
